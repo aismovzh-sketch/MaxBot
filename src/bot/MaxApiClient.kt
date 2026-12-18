@@ -26,6 +26,33 @@ class MaxApiClient(
     private var lastAnswerNanos = 0L
     private val chatRequests = mutableMapOf<Long, Long>()
 
+    companion object {
+        fun validateWebhookUrl(url: String) {
+            val uri = runCatching { URI(url) }.getOrNull()
+            require(uri != null && uri.scheme == "https" && !uri.host.isNullOrBlank() &&
+                uri.host.lowercase() !in setOf("localhost", "127.0.0.1", "[::1]") &&
+                uri.port in setOf(-1, 443) && uri.rawUserInfo == null && uri.rawQuery == null &&
+                uri.rawFragment == null && uri.path == "/max/webhook") {
+                "MAX_WEBHOOK_URL должен быть публичным HTTPS-адресом на порту 443 с путём /max/webhook."
+            }
+        }
+    }
+
+    fun registerWebhook(url: String, secret: String) {
+        validateWebhookUrl(url)
+        WebhookSecret.validate(secret)
+        val body = JsonObject().apply {
+            addProperty("url", url)
+            add("update_types", gson.toJsonTree(listOf("bot_started", "bot_stopped", "message_created", "message_callback")))
+            addProperty("secret", secret)
+        }
+        val result = post("/subscriptions", body)
+        val success = result.get("success")
+        if (success == null || !success.isJsonPrimitive || !success.asJsonPrimitive.isBoolean || !success.asBoolean) {
+            throw IOException("MAX API /subscriptions did not confirm registration")
+        }
+    }
+
     override fun sendMessage(chatId: Long, message: JsonObject) {
         post("/messages?chat_id=$chatId", message, chatId)
     }
@@ -38,7 +65,7 @@ class MaxApiClient(
     }
 
     @Synchronized
-    private fun post(path: String, body: JsonObject, chatId: Long? = null) {
+    private fun post(path: String, body: JsonObject, chatId: Long? = null): JsonObject {
         // Stay below 30 requests/s globally and two messages/s per dialog.
         val now = System.nanoTime()
         val isAnswer = path.startsWith("/answers?")
@@ -67,5 +94,6 @@ class MaxApiClient(
         if (result == null || result.get("success")?.let { it.isJsonPrimitive && it.asString == "false" } == true) {
             throw IOException("MAX API reported an unsuccessful operation")
         }
+        return result
     }
 }

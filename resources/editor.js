@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const state = { config: null, selected: null, preview: null, previewService: null, version: null, csrf: null, dirty: false, busy: false };
 let actionModes = new WeakMap();
+let registrationTimer;
 const names = { Text: 'Текст сообщения', Button: 'Кнопка с переходом', Link: 'Кнопка-ссылка' };
 const icons = { Text: 'T', Button: '↳', Link: '↗' };
 
@@ -398,6 +399,7 @@ async function fetchConfig() {
 
 function acceptConfig(data) {
     state.config = data.config;
+    renderRegistration(data.webhookRegistration);
     state.config.Services ||= [];
     actionModes = new WeakMap();
     state.previewService = null;
@@ -409,6 +411,19 @@ function acceptConfig(data) {
     state.csrf = data.csrfToken;
     if (!steps().some(step => step.Id === state.selected)) state.selected = steps()[0].Id;
     state.preview = state.selected;
+}
+
+function renderRegistration(status) {
+    clearTimeout(registrationTimer);
+    const element = $('webhook-registration');
+    element.textContent = status?.message || 'Статус регистрации webhook недоступен.';
+    element.className = status?.state === 'error' ? 'registration-error' : status?.state === 'registered' ? 'registration-success' : '';
+    if (status && ['pending', 'registering'].includes(status.state)) {
+        registrationTimer = setTimeout(async () => {
+            try { renderRegistration((await fetchConfig()).webhookRegistration); }
+            catch { registrationTimer = setTimeout(() => renderRegistration(status), 2000); }
+        }, 1500);
+    }
 }
 
 async function waitForRestart(previousInstanceId) {

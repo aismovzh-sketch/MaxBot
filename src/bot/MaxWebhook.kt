@@ -8,8 +8,31 @@ import com.sun.net.httpserver.HttpExchange
 import java.io.IOException
 import java.security.MessageDigest
 
-class MaxWebhook(private val bot: MaxBot, private val secret: String) {
+class MaxWebhook(private val bot: MaxBot, private val secret: String, private val registerWebhook: (() -> Unit)? = null) {
     private val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()
+    data class RegistrationStatus(val state: String, val message: String)
+
+    @Volatile
+    var registrationStatus = if (registerWebhook == null)
+        RegistrationStatus("not_configured", "Заполните константу MAX_WEBHOOK_URL в Main.kt для автоматической регистрации webhook.")
+    else RegistrationStatus("pending", "Ожидается регистрация webhook в MAX…")
+        private set
+
+    fun register() {
+        val action = registerWebhook ?: return
+        registrationStatus = RegistrationStatus("registering", "Регистрируем webhook в MAX…")
+        try {
+            action()
+            registrationStatus = RegistrationStatus("registered", "Webhook зарегистрирован в MAX.")
+            println("MAX webhook registration succeeded.")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            registrationStatus = RegistrationStatus("error", "Регистрация webhook прервана. Перезапустите службу для повторной попытки.")
+        } catch (_: Exception) {
+            registrationStatus = RegistrationStatus("error", "Не удалось зарегистрировать webhook. Проверьте токен, публичный HTTPS-адрес и соединение с MAX, затем перезапустите службу.")
+            System.err.println("MAX webhook registration failed. Check bot token, HTTPS endpoint and connectivity; restart to retry.")
+        }
+    }
 
     fun handle(exchange: HttpExchange) {
         exchange.use {

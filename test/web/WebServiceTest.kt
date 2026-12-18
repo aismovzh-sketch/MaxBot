@@ -6,6 +6,12 @@ import bot.ChatItemType
 import bot.MaxBotConfig
 import bot.MaxBotConfigLoader
 import bot.Service
+import bot.MaxApiClient
+import bot.MaxBot
+import bot.MaxWebhook
+import bot.RecordingApi
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.math.BigDecimal
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -24,6 +30,55 @@ class WebServiceTest {
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
     private val original = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Первый сценарий")))))
     private val updated = MaxBotConfig(listOf(BotStepConfig(7, listOf(ChatItem(ChatItemType.Text, "Обновлённый сценарий")))))
+
+    @Test fun `webhook registers after listener is ready on startup and after every editor restart`() {
+        val directory = Files.createTempDirectory("max-registration-test-")
+        val path = directory.resolve("bot.json")
+        Files.writeString(path, MaxBotConfigLoader.serialize(original))
+        val registrations = AtomicInteger()
+        val apiServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        apiServer.createContext("/subscriptions") { exchange ->
+            exchange.use {
+                it.requestBody.readAllBytes()
+                registrations.incrementAndGet()
+                val bytes = "{\"success\":true}".toByteArray()
+                it.sendResponseHeaders(200, bytes.size.toLong())
+                it.responseBody.write(bytes)
+            }
+        }
+        apiServer.start()
+        lateinit var service: WebService
+        service = WebService(path, port = 0) { config ->
+            MaxWebhook(MaxBot(config, RecordingApi()), "test-secret") {
+                // A registration may probe the endpoint, so it must already accept requests.
+                val probe = HttpRequest.newBuilder(url(service, "/max/webhook"))
+                    .timeout(Duration.ofSeconds(2)).header("X-Max-Bot-Api-Secret", "test-secret")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"update_type\":\"probe\"}")).build()
+                check(client.send(probe, HttpResponse.BodyHandlers.discarding()).statusCode() == 200)
+                MaxApiClient("test-token", "http://127.0.0.1:${apiServer.address.port}")
+                    .registerWebhook("https://bot.example/max/webhook", "test-secret")
+            }
+        }
+        try {
+            service.start()
+            awaitRegistration(service)
+            assertEquals(1, registrations.get())
+            val before = getConfig(service)
+            assertEquals(202, put(service, before, MaxBotConfigLoader.serialize(updated)).statusCode())
+            awaitRestart(service, before)
+            awaitRegistration(service)
+            assertEquals(2, registrations.get())
+        } finally { service.close(); apiServer.stop(0); Files.deleteIfExists(path); Files.deleteIfExists(directory) }
+    }
+
+    private fun awaitRegistration(service: WebService) {
+        val deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos()
+        while (System.nanoTime() < deadline) {
+            if (getConfig(service).getAsJsonObject("webhookRegistration").get("state").asString == "registered") return
+            Thread.sleep(100)
+        }
+        throw AssertionError("Webhook registration did not succeed")
+    }
 
     @Test fun `editor preserves decimal service prices through save and restart`() = withService { service, path, _ ->
         val before = getConfig(service)
@@ -66,7 +121,7 @@ class WebServiceTest {
         val source = MaxBotConfigLoader.serialize(original)
         Files.writeString(path, source)
         val service = WebService(path, port = 0, validateConfig = { config ->
-            require(config.botToken.isNullOrEmpty()) { "MAX_WEBHOOK_SECRET is not configured" }
+            require(config.botToken.isNullOrEmpty()) { "Invalid runtime settings" }
         })
         try {
             service.start()

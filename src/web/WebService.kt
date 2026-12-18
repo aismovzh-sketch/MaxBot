@@ -39,6 +39,8 @@ class WebService(
         JsonSerializer<BigDecimal> { value, _, _ -> JsonPrimitive(value.toPlainString()) }).create()
     private val csrfToken = UUID.randomUUID().toString()
     private val restarter = Executors.newSingleThreadScheduledExecutor()
+    private val registrations = Executors.newSingleThreadExecutor()
+    private var activeWebhook: MaxWebhook? = null
     private var server: HttpServer? = null
     private var workers: ExecutorService? = null
     private var listenPort = port
@@ -76,7 +78,10 @@ class WebService(
             server = http
             workers = pool
             snapshot = next
+            activeWebhook = webhook
             println("Loaded ${next.config.steps.size} steps; service instance ${next.instanceId}")
+            // Register only after the endpoint is listening; keep the editor usable during network calls.
+            webhook?.let { registrations.submit { it.register() } }
         } catch (e: Exception) {
             http.stop(0)
             pool.shutdownNow()
@@ -98,7 +103,8 @@ class WebService(
                             "GET" -> synchronized(lock) {
                                 json(exchange, 200, mapOf("config" to snapshot.config, "version" to snapshot.version,
                                     "instanceId" to snapshot.instanceId, "csrfToken" to csrfToken,
-                                    "restarting" to restarting, "restartError" to restartError))
+                                    "restarting" to restarting, "restartError" to restartError,
+                                    "webhookRegistration" to (activeWebhook?.registrationStatus ?: MaxWebhook.RegistrationStatus("disabled", "Бот выключен: укажите токен бота."))))
                             }
                             "PUT" -> {
                                 checkWriteHeaders(exchange)
@@ -212,6 +218,7 @@ class WebService(
     override fun close() = synchronized(lock) {
         closed = true
         restarter.shutdownNow()
+        registrations.shutdownNow()
         stopRuntime()
     }
 

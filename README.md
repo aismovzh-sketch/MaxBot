@@ -142,33 +142,46 @@ Web-служба на Kotlin со страницей `index` и ботом MAX, 
 
 ```text
 MAX_BOT_TOKEN=<необязательно: токен, если он не указан в конфиге>
-MAX_WEBHOOK_SECRET=<случайный секрет длиной 5–256 символов: A–Z, a–z, 0–9, _, ->
 BOT_CONFIG_PATH=config/bot.json
 ```
 
 Без токена работает web-страница, webhook возвращает `503`.
-Если токен указан, секрет обязателен. Задайте `MAX_WEBHOOK_SECRET` до включения
-бота через редактор: при отсутствии секрета сохранение с токеном отклоняется
-до изменения файла. Токен из `BotToken` имеет приоритет над `MAX_BOT_TOKEN`.
+Секрет webhook создаётся автоматически при первом запуске: 32 случайных байта
+кодируются в строку из 43 допустимых символов и сохраняются в `config/webhook.secret`.
+При следующих запусках используется тот же файл. При другом `BOT_CONFIG_PATH`
+файл секрета размещается рядом с выбранным конфигом. Файл исключён из Git;
+на хостинге каталог конфигурации должен сохраняться между запусками приложения.
+Переменную `MAX_WEBHOOK_SECRET` вручную заполнять не требуется. Если она всё же
+задана, её значение имеет приоритет над файлом (5–256 букв, цифр, символов `_` или `-`).
+Секрет и токен не выводятся в лог и не включаются в статус регистрации.
+Токен из `BotToken` имеет приоритет над `MAX_BOT_TOKEN`.
 Он хранится в JSON-файле и не выводится в лог.
 
-Опубликуйте службу через reverse proxy с публичным HTTPS-адресом
-и зарегистрируйте подписку. Пример для PowerShell:
+### Автоматическая регистрация webhook
 
-```powershell
-$maxBotConfig = Get-Content config/bot.json -Raw | ConvertFrom-Json
-$maxBotAccessToken = if ([string]::IsNullOrWhiteSpace($maxBotConfig.BotToken)) { $env:MAX_BOT_TOKEN } else { $maxBotConfig.BotToken }
-$headers = @{ Authorization = $maxBotAccessToken }
-$body = @{
-    url = 'https://your-domain.example/max/webhook'
-    update_types = @('bot_started', 'bot_stopped', 'message_created', 'message_callback')
-    secret = $env:MAX_WEBHOOK_SECRET
-} | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri 'https://platform-api2.max.ru/subscriptions' `
-    -Headers $headers -ContentType 'application/json' -Body $body
+В `src/Main.kt` заполните константу и пересоберите приложение:
+
+```kotlin
+private const val MAX_WEBHOOK_URL = "https://your-domain.example/max/webhook"
 ```
 
-Проверьте `success` в ответе регистрации. Приложение само подписку не создаёт.
+Опубликуйте этот адрес через reverse proxy с HTTPS на внешнем порту 443;
+запросы `/max/webhook` должны передаваться на HTTP-порт приложения (по умолчанию 8080).
+Допустим только полный HTTPS-адрес с путём `/max/webhook`, без query-параметров и фрагмента.
+
+При каждом запуске HTTP-службы, включая перезапуск из редактора, приложение:
+
+1. Создаёт бота с актуальным токеном и открывает обработчик webhook.
+2. После запуска HTTP-сервера отправляет `POST https://platform-api2.max.ru/subscriptions`.
+3. Передаёт `url`, тот же секрет и события `bot_started`, `bot_stopped`,
+   `message_created`, `message_callback`, проверяет HTTP-ответ и `success: true`.
+
+Запрос выполняется в фоне. Результат отображается в блоке «Настройки бота»
+редактора и в журнале приложения. При ошибке служба продолжает работать;
+проверьте токен, HTTPS-адрес и соединение с MAX и перезапустите приложение.
+Если константа пуста, регистрация пропускается с подсказкой заполнить её.
+Без токена бот не создаётся и регистрация не выполняется.
+
 Обработчик `POST /max/webhook` проверяет заголовок `X-Max-Bot-Api-Secret`.
 При необходимости добавьте официальный корневой сертификат Минцифры
 в хранилище доверенных сертификатов используемой JVM; проверка TLS не отключается.

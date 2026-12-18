@@ -29,7 +29,8 @@
                     <input id="bot-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте токен вашего бота" aria-describedby="bot-token-hint" disabled>
                     <button id="toggle-token" type="button" class="button secondary" aria-controls="bot-token" aria-pressed="false" disabled>Показать</button>
                 </div>
-                <p id="bot-token-hint">Токен сохраняется в конфиге и применяется после перезапуска. Если поле пустое, используется MAX_BOT_TOKEN. Для включения webhook требуется MAX_WEBHOOK_SECRET в настройках запуска.</p>
+                <p id="bot-token-hint">Токен сохраняется в конфиге и применяется после перезапуска. Если поле пустое, используется MAX_BOT_TOKEN. Секрет webhook создаётся автоматически.</p>
+                <p id="webhook-registration" role="status" aria-live="polite">Проверяем регистрацию webhook…</p>
             </div>
         </section>
         <details class="panel services-panel" id="services-editor" open>
