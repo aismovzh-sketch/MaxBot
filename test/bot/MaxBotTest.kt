@@ -1,0 +1,96 @@
+package bot
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+import java.nio.file.Path
+
+class RecordingApi : BotApi {
+    val messages = mutableListOf<Pair<Long, JsonObject>>()
+    val answers = mutableListOf<Pair<JsonObject?, String?>>()
+    var failNext = false
+    override fun sendMessage(chatId: Long, message: JsonObject) {
+        if (failNext) { failNext = false; throw IOException("Simulated failure") }
+        messages.add(chatId to message)
+    }
+    override fun answerCallback(callbackId: String, message: JsonObject?, notification: String?) {
+        if (failNext) { failNext = false; throw IOException("Simulated failure") }
+        answers.add(message to notification)
+    }
+}
+
+class MaxBotTest {
+    private val api = RecordingApi()
+    private val bot = MaxBot(MaxBotConfigLoader.load(Path.of("config/bot.json")), api)
+
+    @Test fun `start renders text callback and link buttons`() {
+        bot.handle(start())
+        val message = api.messages.single().second
+        assertTrue(message.get("text").asString.contains("Добро пожаловать"))
+        assertTrue(payload(message).startsWith("step:1:"))
+        val link = message.getAsJsonArray("attachments")[0].asJsonObject.getAsJsonObject("payload").getAsJsonArray("buttons")[2].asJsonArray[0].asJsonObject
+        assertEquals("https://max.ru", link.get("url").asString)
+    }
+
+    @Test fun `button moves to destination and old keyboard cannot be reused`() {
+        bot.handle(start())
+        val oldPayload = payload(api.messages.last().second)
+        bot.handle(callback("a", oldPayload))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("сценарий"))
+        bot.handle(callback("b", oldPayload))
+        assertNull(api.answers.last().first)
+        assertTrue(api.answers.last().second!!.contains("устарела"))
+    }
+
+    @Test fun `text reply advances once and repeated updates are ignored`() {
+        bot.handle(start())
+        bot.handle(callback("a", payload(api.messages.last().second, 1)))
+        val reply = message("m1", "Мой вопрос")
+        bot.handle(reply)
+        bot.handle(reply)
+        assertEquals(2, api.messages.size)
+        assertTrue(api.messages.last().second.get("text").asString.contains("Ответ получен"))
+    }
+
+    @Test fun `start resets session and chat state is isolated`() {
+        bot.handle(start())
+        val oldPayload = payload(api.messages.last().second)
+        bot.handle(message("restart", "/start"))
+        bot.handle(callback("a", oldPayload))
+        assertTrue(api.answers.last().second!!.contains("устарела"))
+        bot.handle(callback("b", payload(api.messages.last().second), chatId = 99))
+        assertNull(api.answers.last().first)
+    }
+
+    @Test fun `failed callback can be retried without advancing state`() {
+        bot.handle(start())
+        val click = callback("a", payload(api.messages.last().second))
+        api.failNext = true
+        assertThrows(IOException::class.java) { bot.handle(click) }
+        bot.handle(click)
+        bot.handle(click)
+        assertEquals(1, api.answers.size)
+        assertTrue(api.answers.single().first!!.get("text").asString.contains("сценарий"))
+    }
+
+    @Test fun `bot messages do not start conversations`() {
+        val update = message("m1", "hello")
+        update.getAsJsonObject("message").getAsJsonObject("sender").addProperty("is_bot", true)
+        bot.handle(update)
+        assertTrue(api.messages.isEmpty())
+    }
+
+    @Test fun `missing state recovers on a normal message`() {
+        bot.handle(message("m1", "hello"))
+        assertTrue(api.messages.single().second.get("text").asString.contains("Добро пожаловать"))
+    }
+
+    private fun start() = json("""{"update_type":"bot_started","timestamp":123,"chat_id":10,"user":{"user_id":20}}""")
+    private fun message(id: String, text: String) = json("""{"update_type":"message_created","message":{"sender":{"user_id":20,"is_bot":false},"recipient":{"chat_id":10,"chat_type":"dialog"},"body":{"mid":"$id","text":"$text"}}}""")
+    private fun callback(id: String, payload: String, chatId: Long = 10) = json("""{"update_type":"message_callback","callback":{"callback_id":"$id","payload":"$payload","user":{"user_id":20}},"message":{"recipient":{"chat_id":$chatId,"chat_type":"dialog"}}}""")
+    private fun payload(message: JsonObject, row: Int = 0) = message.getAsJsonArray("attachments")[0].asJsonObject
+        .getAsJsonObject("payload").getAsJsonArray("buttons")[row].asJsonArray[0].asJsonObject.get("payload").asString
+    private fun json(text: String) = JsonParser.parseString(text).asJsonObject
+}

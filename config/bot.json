@@ -1,0 +1,35 @@
+{
+  "BotToken": "",
+  "Steps": [
+    {
+      "Id": 1,
+      "Items": [
+        { "Type": "Text", "Content": "Добро пожаловать в MaxMessenger! Выберите действие." },
+        { "Type": "Button", "Content": "О проекте", "NextStepId": 2 },
+        { "Type": "Button", "Content": "Задать вопрос", "NextStepId": 3 },
+        { "Type": "Link", "Content": "Сайт MAX", "Url": "https://max.ru" }
+      ]
+    },
+    {
+      "Id": 2,
+      "Items": [
+        { "Type": "Text", "Content": "Это бот, сценарий которого загружается из JSON." },
+        { "Type": "Button", "Content": "В главное меню", "NextStepId": 1 }
+      ]
+    },
+    {
+      "Id": 3,
+      "Items": [
+        { "Type": "Text", "Content": "Напишите ваш вопрос одним сообщением.", "NextStepId": 4 },
+        { "Type": "Button", "Content": "Отмена", "NextStepId": 1 }
+      ]
+    },
+    {
+      "Id": 4,
+      "Items": [
+        { "Type": "Text", "Content": "Ответ получен. Это демонстрационный сценарий; сохранение вопросов пока не подключено." },
+        { "Type": "Button", "Content": "В главное меню", "NextStepId": 1 }
+      ]
+    }
+  ]
+}

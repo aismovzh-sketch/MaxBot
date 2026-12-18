@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Редактор сценария · MaxMessenger</title>
+    <link rel="stylesheet" href="/editor.css">
+    <script src="/editor.js" defer></script>
+</head>
+<body>
+    <header class="topbar">
+        <a href="/" class="brand"><span class="brand-icon">M</span><span>MaxMessenger<span class="brand-caption">Управление ботом</span></span></a>
+        <div class="save-area">
+            <span id="save-state" class="save-state">Загрузка сценария…</span>
+            <button type="button" class="button primary" id="save" disabled>Сохранить и перезапустить</button>
+        </div>
+    </header>
+    <main>
+        <div class="page-heading">
+            <div><span class="eyebrow">КОНСТРУКТОР ДИАЛОГА</span><h1>Сценарий бота</h1><p>Напишите сообщения и свяжите шаги — остальное сделает бот.</p></div>
+            <span class="local-badge"><span class="dot"></span> Локальный редактор</span>
+        </div>
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <section class="panel bot-settings" aria-labelledby="bot-settings-title">
+            <div class="bot-settings-heading"><h2 id="bot-settings-title">Настройки бота</h2><p>Подключение к мессенджеру MAX</p></div>
+            <div class="token-setting">
+                <label class="field" for="bot-token"><span>Токен бота</span></label>
+                <div class="token-input-row">
+                    <input id="bot-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте токен вашего бота" aria-describedby="bot-token-hint" disabled>
+                    <button id="toggle-token" type="button" class="button secondary" aria-controls="bot-token" aria-pressed="false" disabled>Показать</button>
+                </div>
+                <p id="bot-token-hint">Токен сохраняется в конфиге и применяется после перезапуска. Если поле пустое, используется MAX_BOT_TOKEN. Для включения webhook требуется MAX_WEBHOOK_SECRET в настройках запуска.</p>
+            </div>
+        </section>
+        <div class="workspace" id="workspace" aria-busy="true">
+            <aside class="steps-panel panel" aria-label="Шаги сценария">
+                <div class="panel-title"><h2>Шаги <span id="step-count" class="count">0</span></h2></div>
+                <p class="panel-hint">Каждый шаг — сообщение бота с вариантами ответа.</p>
+                <nav id="steps" aria-label="Выбор шага"></nav>
+                <button type="button" id="add-step" class="button add-step" disabled>＋ Добавить шаг</button>
+                <div class="sidebar-note"><span>↳</span> Первый шаг открывается при запуске бота или команде /start.</div>
+            </aside>
+            <section class="editing-panel" aria-label="Редактирование выбранного шага">
+                <div id="step-editor" class="panel editor-panel"><div class="loading">Загружаем ваш сценарий…</div></div>
+                <div class="restart-note"><span>↻</span><p>При сохранении служба и бот перезапустятся. Текущие диалоги начнутся заново с команды /start.</p></div>
+            </section>
+            <aside class="preview-panel" aria-label="Предпросмотр диалога">
+                <div class="preview-heading"><h2>Предпросмотр</h2><button type="button" id="reset-preview" class="text-button" disabled>С начала ↺</button></div>
+                <p class="panel-hint">Нажимайте кнопки и проверяйте переходы.</p>
+                <div class="phone">
+                    <div class="chat-header"><span class="bot-avatar">M</span><div><strong>MaxMessenger</strong><span>бот · режим предпросмотра</span></div><span class="chat-menu">···</span></div>
+                    <div class="chat-content" id="preview"></div>
+                    <form id="preview-form" class="chat-input"><label class="sr-only" for="preview-text">Ответ в предпросмотре</label><input id="preview-text" placeholder="Сообщение…" autocomplete="off" disabled><button type="submit" id="preview-send" aria-label="Отправить ответ в предпросмотре" disabled>↑</button></form>
+                </div>
+                <div class="preview-caption" id="preview-caption">Это демонстрация. Сообщения в MAX не отправляются.</div>
+            </aside>
+        </div>
+    </main>
+    <dialog id="confirm-dialog">
+        <form method="dialog"><h2 id="confirm-title">Удалить шаг?</h2><p id="confirm-description"></p><div class="dialog-actions"><button class="button secondary" value="cancel" autofocus>Отмена</button><button class="button danger" value="confirm">Удалить</button></div></form>
+    </dialog>
+</body>
+</html>

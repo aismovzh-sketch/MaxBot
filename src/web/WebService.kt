@@ -1,0 +1,242 @@
+package web
+
+import bot.MaxBotConfig
+import bot.MaxBotConfigLoader
+import bot.MaxWebhook
+import com.google.gson.Gson
+import com.google.gson.JsonParseException
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+
+/** Restarts the HTTP listener and bot together, without spawning a second JVM or needing a supervisor. */
+class WebService(
+    configPath: Path,
+    private val host: String = "127.0.0.1",
+    private val port: Int = 8080,
+    private val validateConfig: (MaxBotConfig) -> Unit = {},
+    private val webhookFactory: (MaxBotConfig) -> MaxWebhook? = { null }
+) : AutoCloseable {
+    private val path = configPath.toAbsolutePath().normalize()
+    private val lock = Any()
+    private val gson = Gson()
+    private val csrfToken = UUID.randomUUID().toString()
+    private val restarter = Executors.newSingleThreadScheduledExecutor()
+    private var server: HttpServer? = null
+    private var workers: ExecutorService? = null
+    private var listenPort = port
+    private var closed = false
+    private var restarting = false
+    private var restartError: String? = null
+    private lateinit var snapshot: Snapshot
+
+    private data class Snapshot(val source: String, val config: MaxBotConfig, val version: String, val instanceId: String = UUID.randomUUID().toString())
+    private data class Pending(val previous: Snapshot, val next: Snapshot)
+    private class ApiError(val status: Int, override val message: String) : RuntimeException(message)
+
+    val boundPort: Int get() = synchronized(lock) { listenPort }
+
+    fun start() = synchronized(lock) {
+        check(!closed && server == null) { "Service already started or closed" }
+        val source = Files.readString(path)
+        val config = MaxBotConfigLoader.parse(source)
+        startRuntime(Snapshot(source, config, hash(source)))
+    }
+
+    private fun startRuntime(next: Snapshot) {
+        validateConfig(next.config)
+        val webhook = webhookFactory(next.config)
+        val http = HttpServer.create(InetSocketAddress(host, listenPort), 0)
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            http.executor = pool
+            http.createContext("/max/webhook") { exchange ->
+                if (webhook == null) exchange.use { it.sendResponseHeaders(503, -1) } else webhook.handle(exchange)
+            }
+            http.createContext("/") { exchange -> handle(exchange) }
+            http.start()
+            listenPort = http.address.port
+            server = http
+            workers = pool
+            snapshot = next
+            println("Loaded ${next.config.steps.size} steps; service instance ${next.instanceId}")
+        } catch (e: Exception) {
+            http.stop(0)
+            pool.shutdownNow()
+            throw e
+        }
+    }
+
+    private fun handle(exchange: HttpExchange) {
+        exchange.use {
+            try {
+                when (exchange.requestURI.path) {
+                    "/" -> static(exchange, "/index.html", "text/html; charset=UTF-8")
+                    "/editor", "/editor/" -> { requireLocalAdmin(exchange); static(exchange, "/editor.html", "text/html; charset=UTF-8") }
+                    "/editor.css" -> { requireLocalAdmin(exchange); static(exchange, "/editor.css", "text/css; charset=UTF-8") }
+                    "/editor.js" -> { requireLocalAdmin(exchange); static(exchange, "/editor.js", "text/javascript; charset=UTF-8") }
+                    "/api/config" -> {
+                        requireLocalAdmin(exchange)
+                        when (exchange.requestMethod) {
+                            "GET" -> synchronized(lock) {
+                                json(exchange, 200, mapOf("config" to snapshot.config, "version" to snapshot.version,
+                                    "instanceId" to snapshot.instanceId, "csrfToken" to csrfToken,
+                                    "restarting" to restarting, "restartError" to restartError))
+                            }
+                            "PUT" -> {
+                                checkWriteHeaders(exchange)
+                                val bytes = exchange.requestBody.readNBytes(1_048_577)
+                                if (bytes.size > 1_048_576) throw ApiError(413, "Сценарий слишком большой. Максимальный размер — 1 МБ.")
+                                val pending = save(bytes.toString(Charsets.UTF_8), exchange.requestHeaders.getFirst("If-Match"))
+                                // Enqueue even if the browser disconnects after the file was committed.
+                                try {
+                                    json(exchange, 202, mapOf("version" to pending.next.version, "previousInstanceId" to pending.previous.instanceId))
+                                } finally {
+                                    restarter.schedule({ restart(pending) }, 150, TimeUnit.MILLISECONDS)
+                                }
+                            }
+                            else -> methodNotAllowed(exchange, "GET, PUT")
+                        }
+                    }
+                    else -> json(exchange, 404, mapOf("error" to "Страница не найдена."))
+                }
+            } catch (e: ApiError) {
+                json(exchange, e.status, mapOf("error" to e.message))
+            } catch (_: JsonParseException) {
+                json(exchange, 400, mapOf("error" to "Не удалось прочитать сценарий. Проверьте заполненные поля."))
+            } catch (e: IllegalArgumentException) {
+                json(exchange, 400, mapOf("error" to "Сценарий не прошёл проверку: ${e.message}"))
+            } catch (_: IOException) {
+                System.err.println("Editor request failed: file or connection unavailable.")
+                if (exchange.responseCode == -1) json(exchange, 500, mapOf("error" to "Не удалось записать файл. Проверьте права доступа и свободное место."))
+            }
+        }
+    }
+
+    private fun requireLocalAdmin(exchange: HttpExchange) {
+        // Host validation also prevents DNS rebinding; the public MAX webhook is unaffected.
+        val hostname = runCatching { URI("http://${exchange.requestHeaders.getFirst("Host")}").host }.getOrNull()
+        if (!exchange.remoteAddress.address.isLoopbackAddress || hostname !in setOf("localhost", "127.0.0.1", "[::1]")) {
+            throw ApiError(403, "Редактор доступен только на этом компьютере через localhost.")
+        }
+    }
+
+    private fun checkWriteHeaders(exchange: HttpExchange) {
+        if (exchange.requestHeaders.getFirst("X-CSRF-Token") != csrfToken) throw ApiError(403, "Откройте редактор заново и повторите сохранение.")
+        if (exchange.requestHeaders.getFirst("Content-Type")?.substringBefore(';')?.trim() != "application/json") {
+            throw ApiError(415, "Ожидается сценарий в формате JSON.")
+        }
+        val origin = exchange.requestHeaders.getFirst("Origin")
+        if (origin != null && origin != "http://${exchange.requestHeaders.getFirst("Host")}") throw ApiError(403, "Запрос с другого сайта отклонён.")
+    }
+
+    private fun save(source: String, expectedVersion: String?): Pending = synchronized(lock) {
+        if (closed || restarting) throw ApiError(409, "Служба перезапускается. Дождитесь завершения.")
+        if (expectedVersion == null || expectedVersion != snapshot.version) {
+            throw ApiError(409, "Сценарий уже изменён в другой вкладке. Перезагрузите страницу, чтобы открыть актуальную версию.")
+        }
+        if (expectedVersion != hash(Files.readString(path))) {
+            throw ApiError(409, "Файл сценария изменён вне редактора. Перезапустите приложение, затем откройте редактор заново.")
+        }
+        val config = MaxBotConfigLoader.parse(source)
+        val normalized = MaxBotConfigLoader.serialize(config) + "\n"
+        validateConfig(config)
+        val next = Snapshot(normalized, config, hash(normalized))
+        atomicWrite(normalized)
+        restarting = true
+        restartError = null
+        Pending(snapshot, next)
+    }
+
+    private fun restart(pending: Pending) = synchronized(lock) {
+        if (closed) return@synchronized
+        stopRuntime()
+        try {
+            // Read the committed file again, rather than reusing the old bot configuration.
+            val source = Files.readString(path)
+            check(hash(source) == pending.next.version) { "Configuration changed during restart" }
+            startRuntime(Snapshot(source, MaxBotConfigLoader.parse(source), hash(source)))
+            println("Web service and MAX bot restarted after saving the scenario.")
+        } catch (_: Exception) {
+            System.err.println("Restart failed; restoring the previous configuration.")
+            try {
+                val changedExternally = runCatching { hash(Files.readString(path)) != pending.next.version }.getOrDefault(false)
+                if (!changedExternally) atomicWrite(pending.previous.source)
+                startRuntime(pending.previous.copy(instanceId = UUID.randomUUID().toString()))
+                restartError = if (changedExternally) "Файл изменён вне редактора во время перезапуска. Предыдущая служба восстановлена, внешние изменения в файле сохранены. Перезапустите приложение вручную."
+                    else "Не удалось запустить новый сценарий. Восстановлены предыдущий файл и служба."
+            } catch (_: Exception) {
+                System.err.println("Could not restore the web service. Restart the application manually.")
+            }
+        } finally {
+            restarting = false
+        }
+    }
+
+    private fun atomicWrite(source: String) {
+        val temporary = Files.createTempFile(path.parent, ".bot-config-", ".tmp")
+        try {
+            Files.writeString(temporary, source)
+            try {
+                Files.move(temporary, path, ATOMIC_MOVE, REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary, path, REPLACE_EXISTING)
+            }
+        } finally { Files.deleteIfExists(temporary) }
+    }
+
+    private fun stopRuntime() {
+        server?.stop(1)
+        workers?.shutdownNow()
+        server = null
+        workers = null
+    }
+
+    override fun close() = synchronized(lock) {
+        closed = true
+        restarter.shutdownNow()
+        stopRuntime()
+    }
+
+    private fun static(exchange: HttpExchange, resource: String, type: String) {
+        if (exchange.requestMethod !in setOf("GET", "HEAD")) { methodNotAllowed(exchange, "GET, HEAD"); return }
+        val bytes = checkNotNull(javaClass.getResourceAsStream(resource)) { "Missing resource $resource" }.use { it.readAllBytes() }
+        send(exchange, 200, bytes, type)
+    }
+
+    private fun methodNotAllowed(exchange: HttpExchange, allow: String) {
+        exchange.responseHeaders.set("Allow", allow)
+        json(exchange, 405, mapOf("error" to "Метод не поддерживается."))
+    }
+
+    private fun json(exchange: HttpExchange, status: Int, body: Any) = send(exchange, status, gson.toJson(body).toByteArray(Charsets.UTF_8), "application/json; charset=UTF-8")
+
+    private fun send(exchange: HttpExchange, status: Int, bytes: ByteArray, type: String) {
+        exchange.responseHeaders.set("Content-Type", type)
+        exchange.responseHeaders.set("Cache-Control", "no-store")
+        exchange.responseHeaders.set("X-Content-Type-Options", "nosniff")
+        exchange.responseHeaders.set("Referrer-Policy", "same-origin")
+        exchange.responseHeaders.set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if (exchange.requestMethod == "HEAD") {
+            exchange.responseHeaders.set("Content-Length", bytes.size.toString())
+            exchange.sendResponseHeaders(status, -1)
+        } else {
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.write(bytes)
+        }
+    }
+
+    private fun hash(source: String) = MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+}
