@@ -32,6 +32,14 @@
                 <p id="bot-token-hint">Токен сохраняется в конфиге и применяется после перезапуска. Если поле пустое, используется MAX_BOT_TOKEN. Для включения webhook требуется MAX_WEBHOOK_SECRET в настройках запуска.</p>
             </div>
         </section>
+        <details class="panel services-panel" id="services-editor" open>
+            <summary><span>Услуги <span id="service-count" class="count">0</span></span><span class="services-summary-hint">Названия и цены</span></summary>
+            <div class="services-body">
+                <p class="panel-hint">Добавьте услуги, затем выберите действие «Выбрать услугу» в настройках текста или кнопки.</p>
+                <div id="services-list"></div>
+                <button type="button" class="button secondary" id="add-service" disabled>＋ Добавить услугу</button>
+            </div>
+        </details>
         <div class="workspace" id="workspace" aria-busy="true">
             <aside class="steps-panel panel" aria-label="Шаги сценария">
                 <div class="panel-title"><h2>Шаги <span id="step-count" class="count">0</span></h2></div>

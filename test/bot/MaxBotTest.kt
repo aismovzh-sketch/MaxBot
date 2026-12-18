@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 import java.nio.file.Path
+import java.math.BigDecimal
 
 class RecordingApi : BotApi {
     val messages = mutableListOf<Pair<Long, JsonObject>>()
@@ -24,6 +25,62 @@ class RecordingApi : BotApi {
 class MaxBotTest {
     private val api = RecordingApi()
     private val bot = MaxBot(MaxBotConfigLoader.load(Path.of("config/bot.json")), api)
+
+    private fun serviceConfig(textAction: Boolean = false) = MaxBotConfig(listOf(
+        BotStepConfig(42, if (textAction) listOf(ChatItem(ChatItemType.Text, "Напишите ответ", serviceId = 0)) else listOf(
+            ChatItem(ChatItemType.Text, "Выберите услугу"), ChatItem(ChatItemType.Button, "Консультация", serviceId = 0))),
+        BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Другой шаг")))
+    ), services = listOf(Service(0, "Консультация", BigDecimal("1234.5600"))))
+
+    @Test fun `service selection renders price and reorder returns to first configured step`() {
+        val serviceBot = MaxBot(serviceConfig(), api)
+        serviceBot.handle(start())
+        val oldButton = payload(api.messages.last().second)
+        serviceBot.handle(callback("service", oldButton))
+        val payment = api.answers.last().first!!
+        assertEquals("оплатите услугу Консультация 1234.5600", payment.get("text").asString)
+        val reorder = payment.getAsJsonArray("attachments")[0].asJsonObject.requiredObject("payload")
+            .getAsJsonArray("buttons")[0].asJsonArray[0].asJsonObject
+        assertEquals("Заказать еще раз", reorder.get("text").asString)
+        serviceBot.handle(callback("old-menu", oldButton))
+        assertTrue(api.answers.last().second!!.contains("устарела"))
+        val restartPayload = reorder.get("payload").asString
+        serviceBot.handle(callback("restart", restartPayload))
+        assertEquals("Выберите услугу", api.answers.last().first!!.get("text").asString)
+        assertTrue(payload(api.answers.last().first!!).startsWith("step:42:"))
+        serviceBot.handle(callback("old-restart", restartPayload))
+        assertTrue(api.answers.last().second!!.contains("устарела"))
+    }
+
+    @Test fun `service selection and reorder remain retryable after api failure`() {
+        val serviceBot = MaxBot(serviceConfig(), api)
+        serviceBot.handle(start())
+        val select = callback("select", payload(api.messages.last().second))
+        api.failNext = true
+        assertThrows(IOException::class.java) { serviceBot.handle(select) }
+        serviceBot.handle(select)
+        serviceBot.handle(select)
+        assertEquals(1, api.answers.size)
+        val reorder = callback("reorder", payload(api.answers.last().first!!))
+        api.failNext = true
+        assertThrows(IOException::class.java) { serviceBot.handle(reorder) }
+        serviceBot.handle(reorder)
+        serviceBot.handle(reorder)
+        assertEquals(2, api.answers.size)
+        assertEquals("Выберите услугу", api.answers.last().first!!.get("text").asString)
+    }
+
+    @Test fun `text answer can select a service and payment waits for reorder`() {
+        val serviceBot = MaxBot(serviceConfig(textAction = true), api)
+        serviceBot.handle(start())
+        serviceBot.handle(message("answer", "Да"))
+        val payment = api.messages.last().second
+        assertEquals("оплатите услугу Консультация 1234.5600", payment.get("text").asString)
+        serviceBot.handle(message("extra", "Еще текст"))
+        assertEquals(2, api.messages.size)
+        serviceBot.handle(callback("restart", payload(payment)))
+        assertEquals("Напишите ответ", api.answers.last().first!!.get("text").asString)
+    }
 
     @Test fun `start renders text callback and link buttons`() {
         bot.handle(start())

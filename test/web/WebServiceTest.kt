@@ -5,6 +5,8 @@ import bot.ChatItem
 import bot.ChatItemType
 import bot.MaxBotConfig
 import bot.MaxBotConfigLoader
+import bot.Service
+import java.math.BigDecimal
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import org.junit.Assert.*
@@ -22,6 +24,22 @@ class WebServiceTest {
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
     private val original = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Первый сценарий")))))
     private val updated = MaxBotConfig(listOf(BotStepConfig(7, listOf(ChatItem(ChatItemType.Text, "Обновлённый сценарий")))))
+
+    @Test fun `editor preserves decimal service prices through save and restart`() = withService { service, path, _ ->
+        val before = getConfig(service)
+        val precise = original.copy(services = listOf(Service(5, "Точная цена", BigDecimal("12345678901234567890123456.123"))))
+        assertEquals(202, put(service, before, MaxBotConfigLoader.serialize(precise)).statusCode())
+        val loaded = awaitRestart(service, before)
+        val price = loaded.getAsJsonObject("config").getAsJsonArray("Services")[0].asJsonObject.get("Price")
+        assertTrue(price.asJsonPrimitive.isString)
+        assertEquals("12345678901234567890123456.123", price.asString)
+        // The editor sends decimal strings, but the configuration file keeps numeric prices.
+        assertEquals(202, put(service, loaded, loaded.getAsJsonObject("config").toString()).statusCode())
+        awaitRestart(service, loaded)
+        assertEquals(precise, MaxBotConfigLoader.load(path))
+        val persisted = JsonParser.parseString(Files.readString(path)).asJsonObject.getAsJsonArray("Services")[0].asJsonObject.get("Price")
+        assertTrue(persisted.asJsonPrimitive.isNumber)
+    }
 
     @Test fun `token changes persist and the restarted runtime receives the new token`() {
         val folder = Files.createTempDirectory("max-token-test-")

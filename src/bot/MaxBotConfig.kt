@@ -6,16 +6,24 @@ import com.google.gson.JsonObject
 import com.google.gson.Strictness
 import com.google.gson.annotations.SerializedName
 import java.net.URI
+import java.math.BigDecimal
 import java.nio.file.Files
 import java.nio.file.Path
 
 data class MaxBotConfig(
     @SerializedName("Steps") val steps: List<BotStepConfig>,
-    @SerializedName("BotToken") val botToken: String? = null
+    @SerializedName("BotToken") val botToken: String? = null,
+    @SerializedName("Services") val services: List<Service> = emptyList()
 ) {
     fun effectiveToken(environmentToken: String?): String? =
         botToken?.takeIf { it.isNotBlank() } ?: environmentToken?.takeIf { it.isNotBlank() }
 }
+
+data class Service(
+    @SerializedName("Id") val id: Int,
+    @SerializedName("Name") val name: String,
+    @SerializedName("Price") val price: BigDecimal
+)
 
 data class BotStepConfig(
     @SerializedName("Id") val id: Int,
@@ -26,7 +34,8 @@ data class ChatItem(
     @SerializedName("Type") val type: ChatItemType,
     @SerializedName("Content") val content: String,
     @SerializedName("NextStepId") val nextStepId: Int? = null,
-    @SerializedName("Url") val url: String? = null
+    @SerializedName("Url") val url: String? = null,
+    @SerializedName("ServiceId") val serviceId: Int? = null
 )
 
 enum class ChatItemType { Text, Button, Link }
@@ -41,20 +50,25 @@ object MaxBotConfigLoader {
     fun parse(json: String): MaxBotConfig {
         // Explicit parsing prevents Gson from bypassing Kotlin's non-null constructor contracts.
         val root = gson.fromJson(json, JsonElement::class.java).obj("config")
-        root.only("Steps", "BotToken")
+        root.only("Steps", "BotToken", "Services")
+        val services = if (!root.has("Services")) emptyList() else root.array("Services").mapIndexed { index, element ->
+            val service = element.obj("Services[$index]")
+            service.only("Id", "Name", "Price")
+            Service(service.int("Id"), service.string("Name"), service.decimal("Price"))
+        }
         val steps = root.array("Steps").mapIndexed { stepIndex, element ->
             val step = element.obj("Steps[$stepIndex]")
             step.only("Id", "Items")
             BotStepConfig(step.int("Id"), step.array("Items").mapIndexed { itemIndex, itemElement ->
                 val item = itemElement.obj("Steps[$stepIndex].Items[$itemIndex]")
-                item.only("Type", "Content", "NextStepId", "Url")
+                item.only("Type", "Content", "NextStepId", "Url", "ServiceId")
                 val typeName = item.string("Type")
                 val type = ChatItemType.entries.find { it.name == typeName }
                     ?: throw IllegalArgumentException("Unknown ChatItemType: $typeName")
-                ChatItem(type, item.string("Content"), item.optionalInt("NextStepId"), item.optionalString("Url"))
+                ChatItem(type, item.string("Content"), item.optionalInt("NextStepId"), item.optionalString("Url"), item.optionalInt("ServiceId"))
             })
         }
-        return MaxBotConfig(steps, root.optionalString("BotToken")).also(::validate)
+        return MaxBotConfig(steps, root.optionalString("BotToken"), services).also(::validate)
     }
 
     fun validate(config: MaxBotConfig) {
@@ -62,12 +76,20 @@ object MaxBotConfigLoader {
             "Токен бота не должен содержать пробелы или переносы строк."
         }
         require(config.steps.isNotEmpty()) { "Steps must not be empty" }
+        val serviceIds = config.services.map { it.id }.toSet()
+        require(serviceIds.size == config.services.size) { "Идентификаторы услуг должны быть уникальными." }
+        config.services.forEach { service ->
+            require(service.name.isNotBlank() && service.name.length <= 3900) { "Услуга ${service.id}: укажите название длиной до 3900 символов." }
+            require(service.price.signum() >= 0 && service.price.precision() <= 29 && service.price.scale() in 0..28) {
+                "Услуга ${service.id}: цена должна быть неотрицательной, до 29 значащих цифр и до 28 знаков после запятой."
+            }
+        }
         val ids = config.steps.map { it.id }.toSet()
         require(ids.size == config.steps.size) { "Step Id must be unique" }
         config.steps.forEach { step ->
             require(step.items.isNotEmpty()) { "Step ${step.id}: Items must not be empty" }
-            require(step.items.count { it.type == ChatItemType.Text && it.nextStepId != null } <= 1) {
-                "Step ${step.id}: only one Text item may define NextStepId"
+            require(step.items.count { it.type == ChatItemType.Text && (it.nextStepId != null || it.serviceId != null) } <= 1) {
+                "Шаг ${step.id}: действие после ответа может быть только у одного текста."
             }
             require(step.items.count { it.type != ChatItemType.Text } <= 30) {
                 "Step ${step.id}: maximum 30 buttons (one per row)"
@@ -77,6 +99,10 @@ object MaxBotConfigLoader {
             }
             step.items.forEach { item ->
                 require(item.content.isNotBlank()) { "Step ${step.id}: Content must not be blank" }
+                require(item.nextStepId == null || item.serviceId == null) {
+                    "Шаг ${step.id}: выберите что-то одно — следующий шаг или услугу."
+                }
+                require(item.serviceId == null || item.serviceId in serviceIds) { "Шаг ${step.id}: услуга ${item.serviceId} не найдена." }
                 require(item.nextStepId == null || item.nextStepId in ids) {
                     "Step ${step.id}: unknown NextStepId ${item.nextStepId}"
                 }
@@ -86,6 +112,7 @@ object MaxBotConfigLoader {
                         "Step ${step.id}: Link requires an absolute http(s) Url"
                     }
                     require(item.nextStepId == null) { "Link cannot have NextStepId: MAX sends no click event for links" }
+                    require(item.serviceId == null) { "Кнопка-ссылка не может выбирать услугу: MAX не присылает событие нажатия." }
                 } else {
                     require(item.url == null) { "Url is supported only for Link" }
                 }
@@ -122,3 +149,13 @@ private fun JsonObject.int(name: String): Int {
 
 private fun JsonObject.optionalInt(name: String): Int? = if (!has(name) || get(name).isJsonNull) null else int(name)
 private fun JsonObject.optionalString(name: String): String? = if (!has(name) || get(name).isJsonNull) null else string(name)
+
+private fun JsonObject.decimal(name: String): BigDecimal {
+    val value = get(name)
+    require(value != null && value.isJsonPrimitive && (value.asJsonPrimitive.isNumber || value.asJsonPrimitive.isString)) {
+        "$name must be a decimal number"
+    }
+    val number = value.asString
+    require(number.matches(Regex("[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"))) { "$name must be a non-negative decimal number" }
+    return number.toBigDecimal()
+}

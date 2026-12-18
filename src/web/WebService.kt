@@ -3,11 +3,14 @@ package web
 import bot.MaxBotConfig
 import bot.MaxBotConfigLoader
 import bot.MaxWebhook
-import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonPrimitive
+import com.google.gson.JsonSerializer
 import com.google.gson.JsonParseException
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.IOException
+import java.math.BigDecimal
 import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.file.AtomicMoveNotSupportedException
@@ -31,7 +34,9 @@ class WebService(
 ) : AutoCloseable {
     private val path = configPath.toAbsolutePath().normalize()
     private val lock = Any()
-    private val gson = Gson()
+    // Send decimal prices to the editor as strings so JavaScript never rounds them through Double.
+    private val gson = GsonBuilder().registerTypeAdapter(BigDecimal::class.java,
+        JsonSerializer<BigDecimal> { value, _, _ -> JsonPrimitive(value.toPlainString()) }).create()
     private val csrfToken = UUID.randomUUID().toString()
     private val restarter = Executors.newSingleThreadScheduledExecutor()
     private var server: HttpServer? = null

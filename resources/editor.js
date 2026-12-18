@@ -1,7 +1,8 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const state = { config: null, selected: null, preview: null, version: null, csrf: null, dirty: false, busy: false };
+const state = { config: null, selected: null, preview: null, previewService: null, version: null, csrf: null, dirty: false, busy: false };
+let actionModes = new WeakMap();
 const names = { Text: 'Текст сообщения', Button: 'Кнопка с переходом', Link: 'Кнопка-ссылка' };
 const icons = { Text: 'T', Button: '↳', Link: '↗' };
 
@@ -33,6 +34,8 @@ function setBusy(busy) {
     state.busy = busy;
     $('bot-token').disabled = busy || !state.config;
     $('toggle-token').disabled = busy || !state.config;
+    $('services-editor').inert = busy || !state.config;
+    $('add-service').disabled = busy || !state.config;
     $('workspace').classList.toggle('busy', busy);
     $('workspace').setAttribute('aria-busy', String(busy));
     $('workspace').inert = busy;
@@ -47,6 +50,10 @@ function updateSaveState() {
 }
 
 function steps() { return state.config?.Steps || []; }
+function services() { return state.config?.Services || []; }
+function hasValue(value) { return value !== undefined && value !== null; }
+function actionMode(item) { return actionModes.get(item) || (hasValue(item.ServiceId) ? 'service' : hasValue(item.NextStepId) ? 'step' : 'none'); }
+function priceText(value) { return String(value ?? '').replace('.', ','); }
 function selectedStep() { return steps().find(step => step.Id === state.selected); }
 function stepLabel(step) {
     const number = steps().findIndex(candidate => candidate.Id === step.Id) + 1;
@@ -71,6 +78,7 @@ function renderSteps() {
         return append(button('', () => {
             state.selected = step.Id;
             state.preview = step.Id;
+            state.previewService = null;
             renderAll();
         }, `step-nav${state.selected === step.Id ? ' active' : ''}`, {
             'aria-current': state.selected === step.Id ? 'step' : null,
@@ -110,12 +118,74 @@ function transitionSelect(item, index) {
     const select = node('select', { id: `next-${index}`, onchange: event => {
         if (event.target.value === '') delete item.NextStepId;
         else item.NextStepId = Number(event.target.value);
+        delete item.ServiceId;
         changed();
     } });
-    select.append(node('option', { value: '' }, item.Type === 'Button' ? 'Показать уведомление без перехода' : 'Без перехода после ответа'));
+    select.append(node('option', { value: '' }, 'Выберите шаг…'));
     steps().forEach(step => select.append(node('option', { value: step.Id }, stepLabel(step))));
     select.value = item.NextStepId === null || item.NextStepId === undefined ? '' : String(item.NextStepId);
     return select;
+}
+
+function actionFields(item, index) {
+    const mode = actionMode(item);
+    const action = node('select', { id: `action-${index}`, onchange: event => {
+        actionModes.set(item, event.target.value);
+        delete item.NextStepId;
+        delete item.ServiceId;
+        changed(true);
+    } });
+    action.append(node('option', { value: 'none' }, item.Type === 'Button' ? 'Показать уведомление' : 'Без действия после ответа'),
+        node('option', { value: 'step' }, 'Перейти к шагу'), node('option', { value: 'service' }, 'Выбрать услугу'));
+    action.value = mode;
+    const result = [field(item.Type === 'Button' ? 'Действие при нажатии' : 'Действие после текстового ответа', action)];
+    if (mode === 'step') result.push(field('Следующий шаг', transitionSelect(item, index)));
+    if (mode === 'service') {
+        const select = node('select', { id: `service-${index}`, onchange: event => {
+            delete item.NextStepId;
+            if (event.target.value === '') delete item.ServiceId;
+            else item.ServiceId = Number(event.target.value);
+            changed();
+        } });
+        select.append(node('option', { value: '' }, services().length ? 'Выберите услугу…' : 'Сначала добавьте услугу в справочник'));
+        services().forEach(service => select.append(node('option', { value: service.Id }, `${service.Name || 'Без названия'} · ${priceText(service.Price)}`)));
+        select.value = hasValue(item.ServiceId) ? String(item.ServiceId) : '';
+        result.push(field('Услуга', select, 'Бот покажет название, цену и кнопку «Заказать еще раз».'));
+    }
+    return result;
+}
+
+function renderServices() {
+    $('service-count').textContent = services().length;
+    $('services-list').replaceChildren(...services().map(service => {
+        const name = node('input', { id: `service-name-${service.Id}`, placeholder: 'Например, Консультация',
+            oninput: event => { service.Name = event.target.value; changed(true); } });
+        name.value = service.Name;
+        // Keep decimal prices as text from the API all the way to the JSON request.
+        const price = node('input', { id: `service-price-${service.Id}`, inputmode: 'decimal', placeholder: '0,00',
+            oninput: event => { service.Price = event.target.value.replace(',', '.'); changed(true); } });
+        price.value = priceText(service.Price);
+        return node('div', { class: 'service-row' }, field('Название услуги', name), field('Цена', price),
+            tool('×', `Удалить услугу ${service.Name || 'без названия'}`, async () => {
+                const referenced = steps().some(step => step.Items.some(item => item.ServiceId === service.Id));
+                if (referenced) { notice('Эта услуга используется в сценарии. Сначала измените действия, которые выбирают её.', 'error'); return; }
+                if (!await confirmAction('Удалить услугу?', `Услуга «${service.Name || 'Без названия'}» будет удалена из справочника.`)) return;
+                services().splice(services().indexOf(service), 1);
+                if (state.previewService === service.Id) state.previewService = null;
+                changed(true);
+                renderServices();
+            }, false, 'delete'));
+    }));
+    if (!services().length) $('services-list').append(node('p', { class: 'services-empty' }, 'Услуг пока нет. Добавьте первую услугу с названием и ценой.'));
+}
+
+function addService() {
+    let id = 1;
+    while (services().some(service => service.Id === id)) id++;
+    services().push({ Id: id, Name: '', Price: '0' });
+    renderServices();
+    changed(true);
+    $(`service-name-${id}`).focus();
 }
 
 function renderEditor() {
@@ -148,6 +218,8 @@ function renderItem(step, item, index) {
         item.Type = event.target.value;
         delete item.Url;
         delete item.NextStepId;
+        delete item.ServiceId;
+        actionModes.delete(item);
         if (item.Type === 'Link') item.Url = '';
         changed(true);
     } });
@@ -166,8 +238,7 @@ function renderItem(step, item, index) {
         url.value = item.Url || '';
         body.append(field('Адрес сайта', url, 'Ссылка откроется у пользователя в браузере.'));
     } else {
-        body.append(field(item.Type === 'Button' ? 'При нажатии перейти к' : 'После текстового ответа перейти к', transitionSelect(item, index),
-            item.Type === 'Text' ? 'Необязательно. Выберите шаг, если ждёте ответ пользователя.' : 'Выберите следующий шаг или оставьте уведомление с текстом кнопки.'));
+        body.append(...actionFields(item, index));
     }
     return node('article', { class: 'item-card' },
         node('div', { class: 'item-header' }, node('span', { class: 'item-type-icon', 'aria-hidden': 'true' }, icons[item.Type]),
@@ -197,6 +268,7 @@ function addStep() {
     while (existing.has(id)) id++;
     steps().push({ Id: id, Items: [{ Type: 'Text', Content: '' }] });
     state.selected = state.preview = id;
+    state.previewService = null;
     changed(true);
     $('content-0').focus();
 }
@@ -218,9 +290,10 @@ async function deleteStep(step) {
     const message = references.length ? `На этот шаг ведут переходы (${references.length}). Они тоже будут убраны. Изменения применятся после сохранения.` : 'Шаг будет удалён из сценария. Изменения применятся после сохранения.';
     if (!await confirmAction(`Удалить «Шаг ${steps().indexOf(step) + 1}»?`, message)) return;
     const index = steps().indexOf(step);
-    references.forEach(item => delete item.NextStepId);
+    references.forEach(item => { delete item.NextStepId; actionModes.delete(item); });
     steps().splice(index, 1);
     state.selected = state.preview = steps()[Math.min(index, steps().length - 1)].Id;
+    state.previewService = null;
     changed(true);
     if (references.length) notice('Шаг удалён. Проверьте кнопки, которые вели на него: теперь они показывают уведомление без перехода.');
 }
@@ -229,6 +302,19 @@ function renderPreview() {
     const step = steps().find(candidate => candidate.Id === state.preview) || selectedStep();
     const container = $('preview');
     container.replaceChildren(node('div', { class: 'chat-day' }, 'Сегодня'));
+    const service = services().find(candidate => candidate.Id === state.previewService);
+    if (service) {
+        container.append(node('div', { class: 'message-bubble' }, `оплатите услугу ${service.Name || 'Без названия'} ${String(service.Price ?? '')}`),
+            node('div', { class: 'preview-buttons' }, button('Заказать еще раз', () => {
+                state.previewService = null;
+                state.preview = steps()[0].Id;
+                renderPreview();
+            }, 'preview-button')));
+        $('preview-text').disabled = $('preview-send').disabled = true;
+        $('preview-text').placeholder = 'Выберите «Заказать еще раз»';
+        $('preview-caption').textContent = 'Выбор услуги · Демонстрация без отправки в MAX';
+        return;
+    }
     if (!step) return;
     const texts = step.Items.filter(item => item.Type === 'Text').map(item => item.Content).filter(Boolean);
     if (texts.length) container.append(node('div', { class: 'message-bubble' }, texts.join('\n\n'), node('span', { class: 'message-time' }, '12:00')));
@@ -237,6 +323,9 @@ function renderPreview() {
     rows.forEach(item => buttons.append(button(`${item.Content || 'Новая кнопка'}${item.Type === 'Link' ? ' ↗' : ''}`, () => {
         if (item.Type === 'Link') {
             previewNotice(item.Url ? `Откроется сайт: ${item.Url}` : 'Добавьте адрес сайта в настройках кнопки.');
+        } else if (hasValue(item.ServiceId)) {
+            state.previewService = item.ServiceId;
+            renderPreview();
         } else if (item.NextStepId !== null && item.NextStepId !== undefined) {
             state.preview = item.NextStepId;
             renderPreview();
@@ -244,7 +333,7 @@ function renderPreview() {
     }, 'preview-button')));
     container.append(buttons);
     if (!texts.length && !rows.length) container.append(node('div', { class: 'preview-empty' }, 'Добавьте текст или кнопку, чтобы увидеть сообщение бота.'));
-    const acceptsText = step.Items.some(item => item.Type === 'Text' && item.NextStepId !== null && item.NextStepId !== undefined);
+    const acceptsText = step.Items.some(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
     $('preview-text').disabled = !acceptsText;
     $('preview-send').disabled = !acceptsText;
     $('preview-text').placeholder = acceptsText ? 'Введите ответ для проверки…' : 'На этом шаге бот не ждёт текст';
@@ -257,6 +346,7 @@ function previewNotice(text) {
 }
 
 function renderAll() {
+    renderServices();
     renderSteps();
     renderEditor();
     renderPreview();
@@ -269,13 +359,24 @@ function validationError() {
     if (/\s|[\x00-\x1f\x7f]/u.test(state.config.BotToken || '')) {
         return { message: 'Токен бота не должен содержать пробелы или переносы строк.', fieldId: 'bot-token' };
     }
+    for (const service of services()) {
+        if (!service.Name.trim() || service.Name.length > 3900) return { message: 'Укажите название услуги длиной до 3900 символов.', fieldId: `service-name-${service.Id}` };
+        const price = String(service.Price ?? '');
+        const significantDigits = price.replace('.', '').replace(/^0+/, '').length || 1;
+        if (!/^\d+(?:\.\d+)?$/.test(price) || significantDigits > 29 || (price.split('.')[1]?.length || 0) > 28) {
+            return { message: `Услуга «${service.Name}»: укажите неотрицательную цену, до 29 значащих цифр и до 28 знаков после запятой.`, fieldId: `service-price-${service.Id}` };
+        }
+    }
     for (const [index, step] of steps().entries()) {
         const fail = (message, fieldId) => ({ message: `Шаг ${index + 1}: ${message}`, stepId: step.Id, fieldId });
         if (!step.Items.length) return fail('добавьте хотя бы один текст или кнопку.');
         if (step.Items.filter(item => item.Type !== 'Text').length > 30) return fail('допускается не больше 30 кнопок.');
-        if (step.Items.filter(item => item.Type === 'Text' && item.NextStepId !== null && item.NextStepId !== undefined).length > 1) return fail('оставьте переход после ответа только у одного текста.');
+        if (step.Items.filter(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId))).length > 1) return fail('оставьте действие после ответа только у одного текста.');
         if (step.Items.filter(item => item.Type === 'Text').map(item => item.Content).join('\n\n').length > 4000) return fail('сократите общий текст до 4000 символов.');
         for (const [itemIndex, item] of step.Items.entries()) {
+            if (hasValue(item.NextStepId) && hasValue(item.ServiceId)) return fail('выберите либо следующий шаг, либо услугу.', `action-${itemIndex}`);
+            if (actionMode(item) === 'service' && !services().some(service => service.Id === item.ServiceId)) return fail('выберите услугу из справочника.', `service-${itemIndex}`);
+            if (actionMode(item) === 'step' && !hasValue(item.NextStepId)) return fail('выберите следующий шаг.', `next-${itemIndex}`);
             if (!item.Content.trim()) return fail(item.Type === 'Text' ? 'введите сообщение бота.' : 'введите надпись на кнопке.', `content-${itemIndex}`);
             if (item.NextStepId !== null && item.NextStepId !== undefined && !steps().some(candidate => candidate.Id === item.NextStepId)) return fail('выберите существующий шаг для перехода.', `next-${itemIndex}`);
             if (item.Type === 'Link') {
@@ -297,6 +398,9 @@ async function fetchConfig() {
 
 function acceptConfig(data) {
     state.config = data.config;
+    state.config.Services ||= [];
+    actionModes = new WeakMap();
+    state.previewService = null;
     $('bot-token').value = state.config.BotToken || '';
     $('bot-token').type = 'password';
     $('toggle-token').textContent = 'Показать';
@@ -344,7 +448,10 @@ async function save() {
         if (invalid.stepId !== undefined) state.selected = state.preview = invalid.stepId;
         renderAll();
         notice(invalid.message, 'error');
-        if (invalid.fieldId) { $(invalid.fieldId).classList.add('invalid'); $(invalid.fieldId).focus(); }
+        if (invalid.fieldId) {
+            if (invalid.fieldId.startsWith('service-name-') || invalid.fieldId.startsWith('service-price-')) $('services-editor').open = true;
+            $(invalid.fieldId).classList.add('invalid'); $(invalid.fieldId).focus();
+        }
         return;
     }
     setBusy(true);
@@ -381,15 +488,17 @@ $('toggle-token').addEventListener('click', () => {
     $('toggle-token').setAttribute('aria-pressed', String(show));
 });
 $('add-step').addEventListener('click', addStep);
+$('add-service').addEventListener('click', addService);
 $('save').addEventListener('click', save);
-$('reset-preview').addEventListener('click', () => { state.preview = steps()[0].Id; renderPreview(); });
+$('reset-preview').addEventListener('click', () => { state.previewService = null; state.preview = steps()[0].Id; renderPreview(); });
 $('preview-form').addEventListener('submit', event => {
     event.preventDefault();
     if (!$('preview-text').value.trim()) return;
     const step = steps().find(candidate => candidate.Id === state.preview);
-    const next = step?.Items.find(item => item.Type === 'Text' && item.NextStepId !== null && item.NextStepId !== undefined)?.NextStepId;
-    if (next !== undefined && next !== null) {
-        state.preview = next;
+    const action = step?.Items.find(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
+    if (action) {
+        if (hasValue(action.ServiceId)) state.previewService = action.ServiceId;
+        else state.preview = action.NextStepId;
         $('preview-text').value = '';
         renderPreview();
     }

@@ -8,9 +8,10 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
     init { MaxBotConfigLoader.validate(config) }
 
     private val steps = config.steps.associateBy { it.id }
+    private val services = config.services.associateBy { it.id }
     private val firstStep = config.steps.first().id
     private data class Conversation(val chatId: Long, val userId: Long)
-    private data class Session(val stepId: Int, val revision: String = UUID.randomUUID().toString())
+    private data class Session(val stepId: Int, val revision: String = UUID.randomUUID().toString(), val serviceId: Int? = null)
     private val sessions = mutableMapOf<Conversation, Session>()
     private val handled = object : LinkedHashMap<String, Boolean>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 4096
@@ -56,8 +57,15 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
         when {
             text.trim() == "/start" || current == null -> show(conversation, firstStep)
             else -> {
-                val next = steps.getValue(current.stepId).items.firstOrNull { it.type == ChatItemType.Text && it.nextStepId != null }?.nextStepId
-                if (next != null && text.isNotBlank()) show(conversation, next)
+                if (current.serviceId != null) return
+                val action = steps.getValue(current.stepId).items.firstOrNull {
+                    it.type == ChatItemType.Text && (it.nextStepId != null || it.serviceId != null)
+                }
+                if (action != null && text.isNotBlank()) {
+                    val next = actionSession(current, action)
+                    api.sendMessage(conversation.chatId, render(next))
+                    sessions[conversation] = next
+                }
             }
         }
     }
@@ -73,7 +81,13 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
         val conversation = Conversation(message.requiredObject("recipient").requiredLong("chat_id"), callback.requiredObject("user").requiredLong("user_id"))
         val current = sessions[conversation]
         val parts = callback.get("payload")?.takeUnless { it.isJsonNull }?.asString?.split(':').orEmpty()
-        val item = if (current != null && parts.size == 4 && parts[0] == "step" &&
+        if (current?.serviceId != null && parts == listOf("restart", current.revision)) {
+            val next = Session(firstStep)
+            api.answerCallback(callbackId, message = render(next))
+            sessions[conversation] = next
+            return
+        }
+        val item = if (current != null && current.serviceId == null && parts.size == 4 && parts[0] == "step" &&
             parts[1].toIntOrNull() == current.stepId && parts[2] == current.revision) {
             parts[3].toIntOrNull()?.let { steps.getValue(current.stepId).items.getOrNull(it) }
         } else null
@@ -81,14 +95,18 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
             api.answerCallback(callbackId, notification = "Кнопка устарела. Отправьте /start, чтобы начать заново.")
             return
         }
-        if (item.nextStepId == null) {
+        if (item.nextStepId == null && item.serviceId == null) {
             api.answerCallback(callbackId, notification = item.content.take(100))
             return
         }
-        val next = Session(item.nextStepId)
+        val next = actionSession(checkNotNull(current), item)
         api.answerCallback(callbackId, message = render(next))
         sessions[conversation] = next
     }
+
+    private fun actionSession(current: Session, item: ChatItem): Session =
+        if (item.serviceId != null) Session(current.stepId, serviceId = item.serviceId)
+        else Session(checkNotNull(item.nextStepId))
 
     private fun show(conversation: Conversation, stepId: Int) {
         val next = Session(stepId)
@@ -97,6 +115,12 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
     }
 
     private fun render(session: Session): JsonObject {
+        if (session.serviceId != null) {
+            val service = services.getValue(session.serviceId)
+            return message("оплатите услугу ${service.name} ${service.price.toPlainString()}", listOf(listOf(
+                mapOf("type" to "callback", "text" to "Заказать еще раз", "payload" to "restart:${session.revision}")
+            )))
+        }
         val step = steps.getValue(session.stepId)
         val text = step.items.filter { it.type == ChatItemType.Text }.joinToString("\n\n") { it.content }
         val rows = step.items.mapIndexedNotNull { index, item ->
@@ -107,6 +131,10 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
                 ChatItemType.Link -> listOf(mapOf("type" to "link", "text" to item.content, "url" to item.url))
             }
         }
+        return message(text, rows)
+    }
+
+    private fun message(text: String, rows: List<List<Map<String, String?>>>): JsonObject {
         val body = JsonObject()
         if (text.isNotEmpty()) body.addProperty("text", text)
         // An empty array also removes the old keyboard when answering a callback.

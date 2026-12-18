@@ -3,8 +3,40 @@ package bot
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Path
+import java.math.BigDecimal
 
 class MaxBotConfigTest {
+    @Test fun `services are optional and decimal prices round trip exactly`() {
+        val legacy = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Текст")))))
+        val config = legacy.copy(services = listOf(Service(0, "Консультация", BigDecimal("12345678901234567890123456.123")),
+            Service(2, "Точная цена", BigDecimal("0.000000000000000001"))))
+        assertEquals(config, MaxBotConfigLoader.parse(MaxBotConfigLoader.serialize(config)))
+        val missingServices = """{"Steps":[{"Id":1,"Items":[{"Type":"Text","Content":"Текст"}]}]}"""
+        assertTrue(MaxBotConfigLoader.parse(missingServices).services.isEmpty())
+    }
+
+    @Test fun `service actions reject ambiguous and invalid references`() {
+        val service = Service(0, "Консультация", BigDecimal("19.90"))
+        fun config(vararg items: ChatItem) = MaxBotConfig(listOf(BotStepConfig(1, items.toList())), services = listOf(service))
+        val valid = config(ChatItem(ChatItemType.Button, "Заказать", serviceId = 0))
+        assertEquals(valid, MaxBotConfigLoader.parse(MaxBotConfigLoader.serialize(valid)))
+        listOf(
+            config(ChatItem(ChatItemType.Button, "Заказать", nextStepId = 1, serviceId = 0)),
+            config(ChatItem(ChatItemType.Button, "Заказать", serviceId = 999)),
+            config(ChatItem(ChatItemType.Link, "Заказать", url = "https://max.ru", serviceId = 0)),
+            config(ChatItem(ChatItemType.Text, "Ответ", nextStepId = 1), ChatItem(ChatItemType.Text, "Ответ 2", serviceId = 0)),
+            valid.copy(services = listOf(service, service)),
+            valid.copy(services = listOf(service.copy(name = " "))),
+            valid.copy(services = listOf(service.copy(price = BigDecimal("-1")))),
+            valid.copy(services = listOf(service.copy(price = BigDecimal("0.00000000000000000000000000001"))))
+        ).forEach { invalid -> assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.validate(invalid) } }
+        listOf("null", "true", "\"not-a-price\"").forEach { price ->
+            assertThrows(RuntimeException::class.java) {
+                MaxBotConfigLoader.parse("""{"Services":[{"Id":0,"Name":"Услуга","Price":$price}],"Steps":[{"Id":1,"Items":[{"Type":"Text","Content":"Текст"}]}]}""")
+            }
+        }
+    }
+
     @Test fun `token is optional round trips and takes priority over environment`() {
         val legacy = MaxBotConfigLoader.parse("""{"Steps":[{"Id":1,"Items":[{"Type":"Text","Content":"Привет"}]}]}""")
         assertNull(legacy.botToken)
