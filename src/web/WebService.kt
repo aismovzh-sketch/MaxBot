@@ -3,16 +3,21 @@ package web
 import bot.MaxBotConfig
 import bot.MaxBotConfigLoader
 import bot.MaxWebhook
+import bot.AddressNormalizer
+import bot.DadataClient
+import bot.requiredString
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonPrimitive
 import com.google.gson.JsonSerializer
 import com.google.gson.JsonParseException
+import com.google.gson.JsonObject
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.IOException
 import java.math.BigDecimal
 import java.net.InetSocketAddress
 import java.net.URI
+import java.net.URLDecoder
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -27,11 +32,16 @@ import java.util.concurrent.TimeUnit
 /** Restarts the HTTP listener and bot together, without spawning a second JVM or needing a supervisor. */
 class WebService(
     configPath: Path,
+    private val editorSid: String,
     private val host: String = "127.0.0.1",
     private val port: Int = 8080,
     private val validateConfig: (MaxBotConfig) -> Unit = {},
+    private val addressNormalizerFactory: (String, String) -> AddressNormalizer = { key, secret -> DadataClient(key, secret) },
     private val webhookFactory: (MaxBotConfig) -> MaxWebhook? = { null }
 ) : AutoCloseable {
+    init {
+        require(editorSid.matches(Regex("[A-Za-z0-9_-]{32,256}"))) { "EDITOR_SID должен содержать 32–256 букв, цифр, символов _ или -." }
+    }
     private val path = configPath.toAbsolutePath().normalize()
     private val lock = Any()
     // Send decimal prices to the editor as strings so JavaScript never rounds them through Double.
@@ -94,11 +104,34 @@ class WebService(
             try {
                 when (exchange.requestURI.path) {
                     "/" -> static(exchange, "/index.html", "text/html; charset=UTF-8")
-                    "/editor", "/editor/" -> { requireLocalAdmin(exchange); static(exchange, "/editor.html", "text/html; charset=UTF-8") }
-                    "/editor.css" -> { requireLocalAdmin(exchange); static(exchange, "/editor.css", "text/css; charset=UTF-8") }
-                    "/editor.js" -> { requireLocalAdmin(exchange); static(exchange, "/editor.js", "text/javascript; charset=UTF-8") }
+                    "/editor", "/editor/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/editor.html", "text/html; charset=UTF-8") }
+                    "/editor.css" -> static(exchange, "/editor.css", "text/css; charset=UTF-8")
+                    "/editor.js" -> static(exchange, "/editor.js", "text/javascript; charset=UTF-8")
+                    "/api/address/normalize" -> {
+                        requireEditorAccess(exchange)
+                        if (exchange.requestMethod != "POST") { methodNotAllowed(exchange, "POST"); return }
+                        checkWriteHeaders(exchange)
+                        val bytes = exchange.requestBody.readNBytes(8193)
+                        if (bytes.size > 8192) throw ApiError(413, "Слишком большой запрос проверки адреса.")
+                        val input = gson.fromJson(bytes.toString(Charsets.UTF_8), JsonObject::class.java)
+                        require(input != null) { "Пустой запрос проверки адреса." }
+                        val address = input.requiredString("Address").trim()
+                        val key = input.requiredString("DadataApiKey")
+                        val secret = input.requiredString("DadataSecretKey")
+                        require(address.isNotEmpty() && address.length <= 300) { "Введите адрес длиной от 1 до 300 символов." }
+                        require(listOf(key, secret).all { it.isNotBlank() && it.none { char -> char.isWhitespace() || char.isISOControl() } }) { "Укажите API-ключ и секретный ключ DaData в настройках." }
+                        try {
+                            val formatted = addressNormalizerFactory(key, secret).normalize(address)
+                            json(exchange, 200, mapOf("matched" to (formatted != null), "address" to formatted))
+                        } catch (_: IOException) {
+                            throw ApiError(502, "DaData не смогла обработать запрос. Проверьте ключи, баланс и соединение; попробуйте позже.")
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            throw ApiError(503, "Проверка адреса прервана. Попробуйте позже.")
+                        }
+                    }
                     "/api/config" -> {
-                        requireLocalAdmin(exchange)
+                        requireEditorAccess(exchange)
                         when (exchange.requestMethod) {
                             "GET" -> synchronized(lock) {
                                 json(exchange, 200, mapOf("config" to snapshot.config, "version" to snapshot.version,
@@ -136,12 +169,18 @@ class WebService(
         }
     }
 
-    private fun requireLocalAdmin(exchange: HttpExchange) {
-        // Host validation also prevents DNS rebinding; the public MAX webhook is unaffected.
-        val hostname = runCatching { URI("http://${exchange.requestHeaders.getFirst("Host")}").host }.getOrNull()
-        if (!exchange.remoteAddress.address.isLoopbackAddress || hostname !in setOf("localhost", "127.0.0.1", "[::1]")) {
-            throw ApiError(403, "Редактор доступен только на этом компьютере через localhost.")
-        }
+    private fun requireEditorAccess(exchange: HttpExchange, queryOnly: Boolean = false) {
+        val queryTokens = runCatching {
+            exchange.requestURI.rawQuery.orEmpty().split('&').mapNotNull { part ->
+                val pair = part.split('=', limit = 2)
+                if (URLDecoder.decode(pair[0], Charsets.UTF_8) == "sid") URLDecoder.decode(pair.getOrElse(1) { "" }, Charsets.UTF_8) else null
+            }
+        }.getOrElse { throw ApiError(403, "Нет доступа к редактору.") }
+        val headerTokens = if (queryOnly) emptyList() else exchange.requestHeaders["X-Editor-Sid"].orEmpty()
+        val supplied = queryTokens + headerTokens
+        if (queryTokens.size > 1 || headerTokens.size > 1 || supplied.isEmpty() || supplied.any {
+                !MessageDigest.isEqual(editorSid.toByteArray(Charsets.UTF_8), it.toByteArray(Charsets.UTF_8))
+            }) throw ApiError(403, "Нет доступа к редактору.")
     }
 
     private fun checkWriteHeaders(exchange: HttpExchange) {
@@ -150,7 +189,13 @@ class WebService(
             throw ApiError(415, "Ожидается сценарий в формате JSON.")
         }
         val origin = exchange.requestHeaders.getFirst("Origin")
-        if (origin != null && origin != "http://${exchange.requestHeaders.getFirst("Host")}") throw ApiError(403, "Запрос с другого сайта отклонён.")
+        if (origin != null) {
+            val uri = runCatching { URI(origin) }.getOrNull()
+            if (uri == null || uri.scheme !in setOf("http", "https") || uri.rawUserInfo != null ||
+                !uri.rawAuthority.equals(exchange.requestHeaders.getFirst("Host"), ignoreCase = true)) {
+                throw ApiError(403, "Запрос с другого сайта отклонён.")
+            }
+        }
     }
 
     private fun save(source: String, expectedVersion: String?): Pending = synchronized(lock) {
@@ -239,7 +284,7 @@ class WebService(
         exchange.responseHeaders.set("Content-Type", type)
         exchange.responseHeaders.set("Cache-Control", "no-store")
         exchange.responseHeaders.set("X-Content-Type-Options", "nosniff")
-        exchange.responseHeaders.set("Referrer-Policy", "same-origin")
+        exchange.responseHeaders.set("Referrer-Policy", "no-referrer")
         exchange.responseHeaders.set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if (exchange.requestMethod == "HEAD") {
             exchange.responseHeaders.set("Content-Length", bytes.size.toString())

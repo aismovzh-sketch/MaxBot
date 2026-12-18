@@ -27,6 +27,7 @@ import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 
 class WebServiceTest {
+    private val editorSid = "test-editor-sid-0123456789-abcdefghijk"
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
     private val original = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Первый сценарий")))))
     private val updated = MaxBotConfig(listOf(BotStepConfig(7, listOf(ChatItem(ChatItemType.Text, "Обновлённый сценарий")))))
@@ -48,7 +49,7 @@ class WebServiceTest {
         }
         apiServer.start()
         lateinit var service: WebService
-        service = WebService(path, port = 0) { config ->
+        service = WebService(path, editorSid = editorSid, port = 0) { config ->
             MaxWebhook(MaxBot(config, RecordingApi()), "test-secret") {
                 // A registration may probe the endpoint, so it must already accept requests.
                 val probe = HttpRequest.newBuilder(url(service, "/max/webhook"))
@@ -101,7 +102,7 @@ class WebServiceTest {
         val path = folder.resolve("bot.json")
         Files.writeString(path, MaxBotConfigLoader.serialize(original.copy(botToken = "old-test-token")))
         val runtimeTokens = mutableListOf<String?>()
-        val service = WebService(path, port = 0) { config -> runtimeTokens.add(config.botToken); null }
+        val service = WebService(path, editorSid = editorSid, port = 0) { config -> runtimeTokens.add(config.botToken); null }
         try {
             service.start()
             val before = getConfig(service)
@@ -120,7 +121,7 @@ class WebServiceTest {
         val path = folder.resolve("bot.json")
         val source = MaxBotConfigLoader.serialize(original)
         Files.writeString(path, source)
-        val service = WebService(path, port = 0, validateConfig = { config ->
+        val service = WebService(path, editorSid = editorSid, port = 0, validateConfig = { config ->
             require(config.botToken.isNullOrEmpty()) { "Invalid runtime settings" }
         })
         try {
@@ -168,18 +169,49 @@ class WebServiceTest {
         assertEquals(updated, MaxBotConfigLoader.load(path))
     }
 
-    @Test fun `editor is linked serves scripts and requires csrf for saving`() = withService { service, _, _ ->
+    @Test fun `editor is hidden on home page and requires sid and csrf for saving`() = withService { service, _, _ ->
         val before = getConfig(service)
-        assertTrue(get(service, "/").body().contains("href=\"/editor\""))
+        assertFalse(get(service, "/").body().contains("/editor"))
+        assertFalse(get(service, "/").body().contains(editorSid))
         assertEquals(200, get(service, "/editor").statusCode())
         assertEquals(200, get(service, "/editor.css").statusCode())
         assertTrue(get(service, "/editor.js").body().contains("waitForRestart"))
         assertEquals(403, put(service, before, MaxBotConfigLoader.serialize(updated), secret = "wrong").statusCode())
         assertEquals(403, put(service, before, MaxBotConfigLoader.serialize(updated), origin = "http://another-site.example").statusCode())
         assertEquals(413, put(service, before, " ".repeat(1_048_577)).statusCode())
-        val head = client.send(HttpRequest.newBuilder(url(service, "/editor")).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString())
+        val head = client.send(HttpRequest.newBuilder(url(service, "/editor?sid=$editorSid")).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString())
         assertEquals(200, head.statusCode())
         assertEquals("", head.body())
+    }
+
+    @Test fun `missing invalid and duplicate sid cannot read editor or configuration`() = withService { service, path, _ ->
+        fun anonymousGet(route: String) = client.send(HttpRequest.newBuilder(url(service, route)).GET().build(), HttpResponse.BodyHandlers.ofString())
+        val source = Files.readString(path)
+        listOf("/editor", "/editor/", "/editor?sid=wrong", "/editor?sid=", "/editor?sid=$editorSid&sid=$editorSid",
+            "/api/config", "/api/config?sid=wrong").forEach { route ->
+            val response = anonymousGet(route)
+            assertEquals("Unexpected access to $route", 403, response.statusCode())
+            assertFalse(response.body().contains("Первый сценарий"))
+        }
+        val noSidWrite = client.send(HttpRequest.newBuilder(url(service, "/api/config"))
+            .header("Content-Type", "application/json").PUT(HttpRequest.BodyPublishers.ofString(MaxBotConfigLoader.serialize(updated))).build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(403, noSidWrite.statusCode())
+        assertEquals(source, Files.readString(path))
+        assertEquals(200, anonymousGet("/editor?sid=$editorSid").statusCode())
+        assertEquals(200, anonymousGet("/editor?%73id=$editorSid").statusCode())
+        assertEquals(200, anonymousGet("/api/config?sid=$editorSid").statusCode())
+        assertEquals(200, anonymousGet("/").statusCode())
+        assertEquals(200, anonymousGet("/editor.css").statusCode())
+        assertFalse(anonymousGet("/editor.js").body().contains(editorSid))
+        assertEquals("no-referrer", anonymousGet("/editor?sid=$editorSid").headers().firstValue("Referrer-Policy").get())
+    }
+
+    @Test fun `editor permits same host https origin when hosted behind a reverse proxy`() = withService { service, _, _ ->
+        val before = getConfig(service)
+        val origin = "https://127.0.0.1:${service.boundPort}"
+        assertEquals(202, put(service, before, MaxBotConfigLoader.serialize(updated), origin = origin).statusCode())
+        awaitRestart(service, before)
+        assertEquals(200, get(service, "/editor").statusCode())
     }
 
     @Test fun `startup failure restores previous file and running service`() {
@@ -187,7 +219,7 @@ class WebServiceTest {
         val path = folder.resolve("bot.json")
         val source = MaxBotConfigLoader.serialize(original)
         Files.writeString(path, source)
-        val service = WebService(path, port = 0) { config ->
+        val service = WebService(path, editorSid = editorSid, port = 0) { config ->
             check(config.steps.first().id != 7) { "Simulated bot initialization failure" }
             null
         }
@@ -212,13 +244,14 @@ class WebServiceTest {
         val path = folder.resolve("bot.json")
         Files.writeString(path, MaxBotConfigLoader.serialize(original))
         val boots = AtomicInteger()
-        val service = WebService(path, port = 0) { boots.incrementAndGet(); null }
+        val service = WebService(path, editorSid = editorSid, port = 0) { boots.incrementAndGet(); null }
         try { service.start(); action(service, path, boots) }
         finally { service.close(); Files.deleteIfExists(path); Files.deleteIfExists(folder) }
     }
 
-    private fun get(service: WebService, route: String) = client.send(HttpRequest.newBuilder(url(service, route))
-        .timeout(Duration.ofSeconds(3)).GET().build(), HttpResponse.BodyHandlers.ofString())
+    private fun get(service: WebService, route: String) = client.send(HttpRequest.newBuilder(url(service,
+        if (route == "/editor") "$route?sid=$editorSid" else route))
+        .header("X-Editor-Sid", editorSid).timeout(Duration.ofSeconds(3)).GET().build(), HttpResponse.BodyHandlers.ofString())
 
     private fun getConfig(service: WebService): JsonObject {
         val response = get(service, "/api/config")
@@ -229,6 +262,7 @@ class WebServiceTest {
     private fun put(service: WebService, previous: JsonObject, body: String, secret: String = previous.get("csrfToken").asString, origin: String? = null): HttpResponse<String> {
         val request = HttpRequest.newBuilder(url(service, "/api/config"))
             .timeout(Duration.ofSeconds(4)).header("Content-Type", "application/json")
+            .header("X-Editor-Sid", editorSid)
             .header("X-CSRF-Token", secret).header("If-Match", previous.get("version").asString)
             .PUT(HttpRequest.BodyPublishers.ofString(body))
         origin?.let { request.header("Origin", it) }

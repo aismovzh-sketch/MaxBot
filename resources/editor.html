@@ -33,6 +33,22 @@
                 <p id="webhook-registration" role="status" aria-live="polite">Проверяем регистрацию webhook…</p>
             </div>
         </section>
+        <section class="panel bot-settings" id="dadata-settings" aria-labelledby="dadata-title">
+            <div class="bot-settings-heading"><h2 id="dadata-title">Проверка адресов</h2><p>Стандартизация DaData</p></div>
+            <div class="token-setting">
+                <label class="field" for="dadata-api-key"><span>API-ключ DaData</span></label>
+                <div class="token-input-row">
+                    <input id="dadata-api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="API-ключ из личного кабинета DaData" disabled>
+                    <button id="toggle-dadata-api-key" type="button" class="button secondary" aria-controls="dadata-api-key" aria-pressed="false" disabled>Показать</button>
+                </div>
+                <label class="field dadata-secret-label" for="dadata-secret-key"><span>Секретный ключ DaData</span></label>
+                <div class="token-input-row">
+                    <input id="dadata-secret-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Секретный ключ из личного кабинета DaData" disabled>
+                    <button id="toggle-dadata-secret-key" type="button" class="button secondary" aria-controls="dadata-secret-key" aria-pressed="false" disabled>Показать</button>
+                </div>
+                <p>Оба ключа сохраняются в конфиге. Обработка выполняется на сервере через платный API стандартизации адресов DaData. Подтвердить адрес всегда должен пользователь.</p>
+            </div>
+        </section>
         <details class="panel services-panel" id="services-editor" open>
             <summary><span>Услуги <span id="service-count" class="count">0</span></span><span class="services-summary-hint">Названия и цены</span></summary>
             <div class="services-body">

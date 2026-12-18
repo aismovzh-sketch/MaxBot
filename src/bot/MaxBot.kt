@@ -3,15 +3,22 @@ package bot
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.util.UUID
+import java.io.IOException
 
-class MaxBot(config: MaxBotConfig, private val api: BotApi) {
+class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressNormalizer: AddressNormalizer? = null) {
     init { MaxBotConfigLoader.validate(config) }
 
     private val steps = config.steps.associateBy { it.id }
     private val services = config.services.associateBy { it.id }
     private val firstStep = config.steps.first().id
     private data class Conversation(val chatId: Long, val userId: Long)
-    private data class Session(val stepId: Int, val revision: String = UUID.randomUUID().toString(), val serviceId: Int? = null)
+    private data class AddressState(val candidate: FormattedAddress, val itemIndex: Int, val confirmed: Boolean = false)
+    private data class Session(val stepId: Int, val revision: String = UUID.randomUUID().toString(), val serviceId: Int? = null,
+        val address: AddressState? = null, val confirmedAddresses: Map<Int, FormattedAddress> = emptyMap())
+    private data class CachedAddress(val result: FormattedAddress?)
+    private val normalized = object : LinkedHashMap<String, CachedAddress>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedAddress>?) = size > 128
+    }
     private val sessions = mutableMapOf<Conversation, Session>()
     private val handled = object : LinkedHashMap<String, Boolean>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 4096
@@ -38,14 +45,15 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
                 show(conversation, firstStep)
             }
             "bot_stopped" -> sessions.remove(Conversation(update.requiredLong("chat_id"), update.requiredObject("user").requiredLong("user_id")))
-            "message_created" -> onMessage(update.requiredObject("message"))
+            "message_created" -> onMessage(update.requiredObject("message"), key)
             "message_callback" -> onCallback(update)
         }
         // Failed API calls remain retryable; MAX retries webhook delivery on non-200 responses.
         handled[key] = true
+        normalized.remove(key)
     }
 
-    private fun onMessage(message: JsonObject) {
+    private fun onMessage(message: JsonObject, eventKey: String) {
         val sender = message.getAsJsonObject("sender") ?: return
         if (sender.get("is_bot")?.asBoolean == true) return
         val recipient = message.requiredObject("recipient")
@@ -58,6 +66,12 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
             text.trim() == "/start" || current == null -> show(conversation, firstStep)
             else -> {
                 if (current.serviceId != null) return
+                if (current.address?.confirmed == true) return
+                val addressIndex = steps.getValue(current.stepId).items.indexOfFirst { it.type == ChatItemType.Address }
+                if (addressIndex >= 0 && text.isNotBlank()) {
+                    onAddressInput(conversation, current, addressIndex, text.trim(), eventKey)
+                    return
+                }
                 val action = steps.getValue(current.stepId).items.firstOrNull {
                     it.type == ChatItemType.Text && (it.nextStepId != null || it.serviceId != null)
                 }
@@ -81,13 +95,32 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
         val conversation = Conversation(message.requiredObject("recipient").requiredLong("chat_id"), callback.requiredObject("user").requiredLong("user_id"))
         val current = sessions[conversation]
         val parts = callback.get("payload")?.takeUnless { it.isJsonNull }?.asString?.split(':').orEmpty()
+        if (current?.address != null && !current.address.confirmed && parts.size == 3 && parts[0] == "address" && parts[2] == current.revision) {
+            val pending = current.address
+            val next = when (parts[1]) {
+                "retry" -> Session(current.stepId, confirmedAddresses = current.confirmedAddresses)
+                "confirm" -> {
+                    val addresses = current.confirmedAddresses + (current.stepId to pending.candidate)
+                    val item = steps.getValue(current.stepId).items[pending.itemIndex]
+                    val confirmed = current.copy(confirmedAddresses = addresses)
+                    if (item.nextStepId != null || item.serviceId != null) actionSession(confirmed, item)
+                    else Session(current.stepId, address = pending.copy(confirmed = true), confirmedAddresses = addresses)
+                }
+                else -> null
+            }
+            if (next != null) {
+                api.answerCallback(callbackId, message = render(next))
+                sessions[conversation] = next
+                return
+            }
+        }
         if (current?.serviceId != null && parts == listOf("restart", current.revision)) {
             val next = Session(firstStep)
             api.answerCallback(callbackId, message = render(next))
             sessions[conversation] = next
             return
         }
-        val item = if (current != null && current.serviceId == null && parts.size == 4 && parts[0] == "step" &&
+        val item = if (current != null && current.serviceId == null && current.address == null && parts.size == 4 && parts[0] == "step" &&
             parts[1].toIntOrNull() == current.stepId && parts[2] == current.revision) {
             parts[3].toIntOrNull()?.let { steps.getValue(current.stepId).items.getOrNull(it) }
         } else null
@@ -105,8 +138,33 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
     }
 
     private fun actionSession(current: Session, item: ChatItem): Session =
-        if (item.serviceId != null) Session(current.stepId, serviceId = item.serviceId)
-        else Session(checkNotNull(item.nextStepId))
+        if (item.serviceId != null) Session(current.stepId, serviceId = item.serviceId, confirmedAddresses = current.confirmedAddresses)
+        else Session(checkNotNull(item.nextStepId), confirmedAddresses = current.confirmedAddresses)
+
+    @Synchronized
+    internal fun confirmedAddress(chatId: Long, userId: Long, stepId: Int): FormattedAddress? =
+        sessions[Conversation(chatId, userId)]?.confirmedAddresses?.get(stepId)
+
+    private fun onAddressInput(conversation: Conversation, current: Session, index: Int, input: String, eventKey: String) {
+        var error: String? = null
+        val candidate = when {
+            input.length > 300 -> { error = "Адрес слишком длинный. Введите не больше 300 символов."; null }
+            addressNormalizer == null -> { error = "Проверка адреса временно недоступна. Попробуйте позже."; null }
+            else -> try {
+                // Reuse a successful paid lookup when MAX retries after a message-send failure.
+                normalized.getOrPut(eventKey) { CachedAddress(addressNormalizer.normalize(input)) }.result
+            } catch (_: IOException) { error = "Не удалось проверить адрес. Попробуйте отправить его ещё раз позже."; null }
+        }
+        val next = if (candidate == null) Session(current.stepId, confirmedAddresses = current.confirmedAddresses)
+            else Session(current.stepId, address = AddressState(candidate, index), confirmedAddresses = current.confirmedAddresses)
+        val body = render(next)
+        if (candidate == null) {
+            val explanation = error ?: "Не удалось распознать адрес. Укажите город, улицу и дом и введите адрес заново."
+            body.addProperty("text", (explanation + "\n\n" + body.get("text").asString).take(4000))
+        }
+        api.sendMessage(conversation.chatId, body)
+        sessions[conversation] = next
+    }
 
     private fun show(conversation: Conversation, stepId: Int) {
         val next = Session(stepId)
@@ -115,6 +173,14 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
     }
 
     private fun render(session: Session): JsonObject {
+        session.address?.let { address ->
+            if (address.confirmed) return message("Адрес подтверждён:\n\n${address.candidate.formatted}", emptyList())
+            val warning = if (address.candidate.needsReview) "Проверьте внимательно: в адресе возможна неоднозначность.\n\n" else "Проверьте адрес:\n\n"
+            return message("$warning${address.candidate.formatted}\n\nВсё верно?", listOf(
+                listOf(mapOf("type" to "callback", "text" to "Подтвердить", "payload" to "address:confirm:${session.revision}")),
+                listOf(mapOf("type" to "callback", "text" to "Ввести заново", "payload" to "address:retry:${session.revision}"))
+            ))
+        }
         if (session.serviceId != null) {
             val service = services.getValue(session.serviceId)
             return message("оплатите услугу ${service.name} ${service.price.toPlainString()}", listOf(listOf(
@@ -122,10 +188,10 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi) {
             )))
         }
         val step = steps.getValue(session.stepId)
-        val text = step.items.filter { it.type == ChatItemType.Text }.joinToString("\n\n") { it.content }
+        val text = step.items.filter { it.type == ChatItemType.Text || it.type == ChatItemType.Address }.joinToString("\n\n") { it.content }
         val rows = step.items.mapIndexedNotNull { index, item ->
             when (item.type) {
-                ChatItemType.Text -> null
+                ChatItemType.Text, ChatItemType.Address -> null
                 ChatItemType.Button -> listOf(mapOf("type" to "callback", "text" to item.content,
                     "payload" to "step:${step.id}:${session.revision}:$index"))
                 ChatItemType.Link -> listOf(mapOf("type" to "link", "text" to item.content, "url" to item.url))

@@ -1,5 +1,7 @@
 {
   "BotToken": "",
+  "DadataApiKey": "",
+  "DadataSecretKey": "",
   "Services": [],
   "Steps": [
     {

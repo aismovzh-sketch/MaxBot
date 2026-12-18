@@ -6,6 +6,16 @@ import java.nio.file.Path
 import java.math.BigDecimal
 
 class MaxBotConfigTest {
+    @Test fun `address type and dadata credentials round trip and conflicting inputs are rejected`() {
+        val address = ChatItem(ChatItemType.Address, "Введите адрес", nextStepId = 1)
+        val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(address))), dadataApiKey = "test-key", dadataSecretKey = "test-secret")
+        assertEquals(config, MaxBotConfigLoader.parse(MaxBotConfigLoader.serialize(config)))
+        assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.validate(config.copy(dadataSecretKey = "bad\nsecret")) }
+        assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.validate(config.copy(steps = listOf(BotStepConfig(1, listOf(address, address))))) }
+        assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.validate(config.copy(steps = listOf(BotStepConfig(1, listOf(address, ChatItem(ChatItemType.Text, "Ответ", nextStepId = 1)))))) }
+        assertTrue(MaxBotConfigLoader.load(Path.of("config/bot.json")).dadataApiKey.isNullOrEmpty())
+    }
+
     @Test fun `services are optional and decimal prices round trip exactly`() {
         val legacy = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Текст")))))
         val config = legacy.copy(services = listOf(Service(0, "Консультация", BigDecimal("12345678901234567890123456.123")),

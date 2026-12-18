@@ -1,11 +1,13 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const state = { config: null, selected: null, preview: null, previewService: null, version: null, csrf: null, dirty: false, busy: false };
+const editorSid = new URLSearchParams(window.location.search).get('sid') || '';
+const state = { config: null, selected: null, preview: null, previewService: null, previewAddress: null, previewAddressBusy: false, version: null, csrf: null, dirty: false, busy: false };
 let actionModes = new WeakMap();
+let previewRequestVersion = 0;
 let registrationTimer;
-const names = { Text: 'Текст сообщения', Button: 'Кнопка с переходом', Link: 'Кнопка-ссылка' };
-const icons = { Text: 'T', Button: '↳', Link: '↗' };
+const names = { Text: 'Текст сообщения', Button: 'Кнопка с переходом', Link: 'Кнопка-ссылка', Address: 'Адрес' };
+const icons = { Text: 'T', Button: '↳', Link: '↗', Address: '⌖' };
 
 // User content is always inserted as text, never interpreted as HTML.
 function node(tag, attributes = {}, ...children) {
@@ -35,6 +37,7 @@ function setBusy(busy) {
     state.busy = busy;
     $('bot-token').disabled = busy || !state.config;
     $('toggle-token').disabled = busy || !state.config;
+    for (const id of ['dadata-api-key', 'dadata-secret-key', 'toggle-dadata-api-key', 'toggle-dadata-secret-key']) $(id).disabled = busy || !state.config;
     $('services-editor').inert = busy || !state.config;
     $('add-service').disabled = busy || !state.config;
     $('workspace').classList.toggle('busy', busy);
@@ -58,7 +61,7 @@ function priceText(value) { return String(value ?? '').replace('.', ','); }
 function selectedStep() { return steps().find(step => step.Id === state.selected); }
 function stepLabel(step) {
     const number = steps().findIndex(candidate => candidate.Id === step.Id) + 1;
-    const text = step.Items.find(item => item.Type === 'Text')?.Content?.trim();
+    const text = step.Items.find(item => item.Type === 'Text' || item.Type === 'Address')?.Content?.trim();
     return `Шаг ${number}${text ? ` · ${text.slice(0, 35)}${text.length > 35 ? '…' : ''}` : ''}`;
 }
 
@@ -75,11 +78,12 @@ function renderSteps() {
     const scrollPosition = container.scrollLeft;
     container.replaceChildren(...steps().map((step, index) => {
         const title = node('span', { class: 'step-nav-title' }, `Шаг ${index + 1}`, index === 0 ? node('span', { class: 'start-badge' }, 'НАЧАЛО') : null);
-        const snippet = step.Items.find(item => item.Type === 'Text')?.Content?.trim() || 'Добавьте сообщение';
+        const snippet = step.Items.find(item => item.Type === 'Text' || item.Type === 'Address')?.Content?.trim() || 'Добавьте сообщение';
         return append(button('', () => {
             state.selected = step.Id;
             state.preview = step.Id;
             state.previewService = null;
+            state.previewAddress = null;
             renderAll();
         }, `step-nav${state.selected === step.Id ? ' active' : ''}`, {
             'aria-current': state.selected === step.Id ? 'step' : null,
@@ -136,10 +140,10 @@ function actionFields(item, index) {
         delete item.ServiceId;
         changed(true);
     } });
-    action.append(node('option', { value: 'none' }, item.Type === 'Button' ? 'Показать уведомление' : 'Без действия после ответа'),
+    action.append(node('option', { value: 'none' }, item.Type === 'Button' ? 'Показать уведомление' : item.Type === 'Address' ? 'Завершить после подтверждения' : 'Без действия после ответа'),
         node('option', { value: 'step' }, 'Перейти к шагу'), node('option', { value: 'service' }, 'Выбрать услугу'));
     action.value = mode;
-    const result = [field(item.Type === 'Button' ? 'Действие при нажатии' : 'Действие после текстового ответа', action)];
+    const result = [field(item.Type === 'Button' ? 'Действие при нажатии' : item.Type === 'Address' ? 'После подтверждения адреса' : 'Действие после текстового ответа', action)];
     if (mode === 'step') result.push(field('Следующий шаг', transitionSelect(item, index)));
     if (mode === 'service') {
         const select = node('select', { id: `service-${index}`, onchange: event => {
@@ -210,7 +214,8 @@ function renderEditor() {
     elements.push(node('div', { class: 'add-items' },
         button('＋ Текст', () => addItem('Text')),
         button('＋ Кнопка', () => addItem('Button')),
-        button('＋ Ссылка', () => addItem('Link'))));
+        button('＋ Ссылка', () => addItem('Link')),
+        button('＋ Адрес', () => addItem('Address'))));
     $('step-editor').replaceChildren(...elements);
 }
 
@@ -226,13 +231,15 @@ function renderItem(step, item, index) {
     } });
     Object.entries(names).forEach(([value, name]) => typeSelect.append(node('option', { value }, name)));
     typeSelect.value = item.Type;
-    const content = node(item.Type === 'Text' ? 'textarea' : 'input', {
-        id: `content-${index}`, placeholder: item.Type === 'Text' ? 'Что бот скажет пользователю?' : 'Например, «Подробнее»',
+    const isPrompt = item.Type === 'Text' || item.Type === 'Address';
+    const content = node(isPrompt ? 'textarea' : 'input', {
+        id: `content-${index}`, placeholder: item.Type === 'Address' ? 'Например, «Введите город, улицу и дом»' : isPrompt ? 'Что бот скажет пользователю?' : 'Например, «Подробнее»',
         oninput: event => { item.Content = event.target.value; changed(); }
     });
     content.value = item.Content;
     const body = node('div', { class: 'item-body' }, field('Тип элемента', typeSelect),
-        field(item.Type === 'Text' ? 'Сообщение бота' : 'Надпись на кнопке', content));
+        field(item.Type === 'Address' ? 'Приглашение ввести адрес' : isPrompt ? 'Сообщение бота' : 'Надпись на кнопке', content));
+    if (item.Type === 'Address') body.append(node('p', { class: 'panel-hint' }, 'Бот обработает ответ через DaData и покажет кнопки «Подтвердить» и «Ввести заново». Действие ниже выполнится только после подтверждения.'));
     if (item.Type === 'Link') {
         const url = node('input', { id: `url-${index}`, type: 'url', placeholder: 'https://example.ru',
             oninput: event => { item.Url = event.target.value; changed(); } });
@@ -256,7 +263,7 @@ function renderItem(step, item, index) {
 function addItem(type) {
     const step = selectedStep();
     if (!step) return;
-    const item = { Type: type, Content: '' };
+    const item = { Type: type, Content: type === 'Address' ? 'Введите город, улицу и дом.' : '' };
     if (type === 'Link') item.Url = '';
     step.Items.push(item);
     changed(true);
@@ -270,6 +277,7 @@ function addStep() {
     steps().push({ Id: id, Items: [{ Type: 'Text', Content: '' }] });
     state.selected = state.preview = id;
     state.previewService = null;
+    state.previewAddress = null;
     changed(true);
     $('content-0').focus();
 }
@@ -295,6 +303,7 @@ async function deleteStep(step) {
     steps().splice(index, 1);
     state.selected = state.preview = steps()[Math.min(index, steps().length - 1)].Id;
     state.previewService = null;
+    state.previewAddress = null;
     changed(true);
     if (references.length) notice('Шаг удалён. Проверьте кнопки, которые вели на него: теперь они показывают уведомление без перехода.');
 }
@@ -303,11 +312,28 @@ function renderPreview() {
     const step = steps().find(candidate => candidate.Id === state.preview) || selectedStep();
     const container = $('preview');
     container.replaceChildren(node('div', { class: 'chat-day' }, 'Сегодня'));
+    if (state.previewAddress && state.previewAddress.stepId === step?.Id) {
+        const pending = state.previewAddress;
+        container.append(node('div', { class: 'message-bubble' }, pending.confirmed ? `Адрес подтверждён:\n\n${pending.formatted}` :
+            `${pending.needsReview ? 'Проверьте внимательно: в адресе возможна неоднозначность.' : 'Проверьте адрес:'}\n\n${pending.formatted}\n\nВсё верно?`));
+        if (!pending.confirmed) container.append(node('div', { class: 'preview-buttons' },
+            button('Подтвердить', () => {
+                const action = step.Items.find(item => item.Type === 'Address');
+                if (action && (hasValue(action.NextStepId) || hasValue(action.ServiceId))) applyPreviewAction(action);
+                else { pending.confirmed = true; renderPreview(); }
+            }, 'preview-button'),
+            button('Ввести заново', () => { state.previewAddress = null; renderPreview(); $('preview-text').focus(); }, 'preview-button')));
+        $('preview-text').disabled = $('preview-send').disabled = true;
+        $('preview-text').placeholder = pending.confirmed ? 'Адрес подтверждён' : 'Подтвердите адрес или введите заново';
+        $('preview-caption').textContent = 'Предпросмотр · Адрес обработан DaData, сообщения в MAX не отправлены';
+        return;
+    }
     const service = services().find(candidate => candidate.Id === state.previewService);
     if (service) {
         container.append(node('div', { class: 'message-bubble' }, `оплатите услугу ${service.Name || 'Без названия'} ${String(service.Price ?? '')}`),
             node('div', { class: 'preview-buttons' }, button('Заказать еще раз', () => {
                 state.previewService = null;
+                state.previewAddress = null;
                 state.preview = steps()[0].Id;
                 renderPreview();
             }, 'preview-button')));
@@ -317,28 +343,68 @@ function renderPreview() {
         return;
     }
     if (!step) return;
-    const texts = step.Items.filter(item => item.Type === 'Text').map(item => item.Content).filter(Boolean);
+    const texts = step.Items.filter(item => item.Type === 'Text' || item.Type === 'Address').map(item => item.Content).filter(Boolean);
     if (texts.length) container.append(node('div', { class: 'message-bubble' }, texts.join('\n\n'), node('span', { class: 'message-time' }, '12:00')));
-    const rows = step.Items.filter(item => item.Type !== 'Text');
+    const rows = step.Items.filter(item => item.Type === 'Button' || item.Type === 'Link');
     const buttons = node('div', { class: 'preview-buttons' });
     rows.forEach(item => buttons.append(button(`${item.Content || 'Новая кнопка'}${item.Type === 'Link' ? ' ↗' : ''}`, () => {
         if (item.Type === 'Link') {
             previewNotice(item.Url ? `Откроется сайт: ${item.Url}` : 'Добавьте адрес сайта в настройках кнопки.');
-        } else if (hasValue(item.ServiceId)) {
-            state.previewService = item.ServiceId;
-            renderPreview();
-        } else if (item.NextStepId !== null && item.NextStepId !== undefined) {
-            state.preview = item.NextStepId;
-            renderPreview();
+        } else if (hasValue(item.ServiceId) || hasValue(item.NextStepId)) {
+            applyPreviewAction(item);
         } else previewNotice(item.Content || 'Уведомление с текстом кнопки');
     }, 'preview-button')));
     container.append(buttons);
     if (!texts.length && !rows.length) container.append(node('div', { class: 'preview-empty' }, 'Добавьте текст или кнопку, чтобы увидеть сообщение бота.'));
-    const acceptsText = step.Items.some(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
-    $('preview-text').disabled = !acceptsText;
-    $('preview-send').disabled = !acceptsText;
-    $('preview-text').placeholder = acceptsText ? 'Введите ответ для проверки…' : 'На этом шаге бот не ждёт текст';
-    $('preview-caption').textContent = `Шаг ${steps().indexOf(step) + 1} из ${steps().length} · Демонстрация без отправки в MAX`;
+    const isAddress = step.Items.some(item => item.Type === 'Address');
+    const acceptsText = isAddress || step.Items.some(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
+    $('preview-text').disabled = !acceptsText || state.previewAddressBusy;
+    $('preview-send').disabled = !acceptsText || state.previewAddressBusy;
+    $('preview-text').placeholder = state.previewAddressBusy ? 'Проверяем адрес…' : isAddress ? 'Введите адрес для проверки…' : acceptsText ? 'Введите ответ для проверки…' : 'На этом шаге бот не ждёт текст';
+    $('preview-caption').textContent = isAddress ? 'Проверка использует платный API DaData · Без отправки в MAX' : `Шаг ${steps().indexOf(step) + 1} из ${steps().length} · Демонстрация без отправки в MAX`;
+}
+
+function applyPreviewAction(action) {
+    previewRequestVersion++;
+    state.previewAddressBusy = false;
+    state.previewAddress = null;
+    if (hasValue(action.ServiceId)) state.previewService = action.ServiceId;
+    else state.preview = action.NextStepId;
+    renderPreview();
+}
+
+async function checkPreviewAddress(step, input) {
+    if (!state.config.DadataApiKey || !state.config.DadataSecretKey) {
+        previewNotice('Заполните API-ключ и секретный ключ DaData в настройках.');
+        return;
+    }
+    if (input.length > 300) { previewNotice('Введите адрес длиной до 300 символов.'); return; }
+    const requestVersion = ++previewRequestVersion;
+    state.previewAddressBusy = true;
+    renderPreview();
+    let error = null;
+    try {
+        const response = await fetch('/api/address/normalize', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Editor-Sid': editorSid, 'X-CSRF-Token': state.csrf },
+            body: JSON.stringify({ Address: input, DadataApiKey: state.config.DadataApiKey, DadataSecretKey: state.config.DadataSecretKey }),
+            signal: AbortSignal.timeout(12000)
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Не удалось проверить адрес.');
+        if (requestVersion !== previewRequestVersion || state.preview !== step.Id) return;
+        if (data.matched) {
+            state.previewAddress = { ...data.address, stepId: step.Id, confirmed: false };
+            $('preview-text').value = '';
+        } else error = 'Адрес не распознан. Укажите город, улицу и дом и введите адрес заново.';
+    } catch (failure) {
+        error = failure.name === 'TimeoutError' ? 'Проверка адреса заняла слишком много времени. Попробуйте позже.' : failure.message;
+    } finally {
+        if (requestVersion === previewRequestVersion) {
+            state.previewAddressBusy = false;
+            renderPreview();
+            if (error) previewNotice(error);
+        }
+    }
 }
 
 function previewNotice(text) {
@@ -347,6 +413,8 @@ function previewNotice(text) {
 }
 
 function renderAll() {
+    previewRequestVersion++;
+    state.previewAddressBusy = false;
     renderServices();
     renderSteps();
     renderEditor();
@@ -357,6 +425,9 @@ function renderAll() {
 }
 
 function validationError() {
+    for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey']]) {
+        if (/\s|[\x00-\x1f\x7f]/u.test(state.config[key] || '')) return { message: 'Ключи DaData не должны содержать пробелы или переносы строк.', fieldId };
+    }
     if (/\s|[\x00-\x1f\x7f]/u.test(state.config.BotToken || '')) {
         return { message: 'Токен бота не должен содержать пробелы или переносы строк.', fieldId: 'bot-token' };
     }
@@ -371,14 +442,14 @@ function validationError() {
     for (const [index, step] of steps().entries()) {
         const fail = (message, fieldId) => ({ message: `Шаг ${index + 1}: ${message}`, stepId: step.Id, fieldId });
         if (!step.Items.length) return fail('добавьте хотя бы один текст или кнопку.');
-        if (step.Items.filter(item => item.Type !== 'Text').length > 30) return fail('допускается не больше 30 кнопок.');
-        if (step.Items.filter(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId))).length > 1) return fail('оставьте действие после ответа только у одного текста.');
-        if (step.Items.filter(item => item.Type === 'Text').map(item => item.Content).join('\n\n').length > 4000) return fail('сократите общий текст до 4000 символов.');
+        if (step.Items.filter(item => item.Type === 'Button' || item.Type === 'Link').length > 30) return fail('допускается не больше 30 кнопок.');
+        if (step.Items.filter(item => item.Type === 'Address' || (item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)))).length > 1) return fail('оставьте один ввод адреса или одно действие после текстового ответа.');
+        if (step.Items.filter(item => item.Type === 'Text' || item.Type === 'Address').map(item => item.Content).join('\n\n').length > 4000) return fail('сократите общий текст до 4000 символов.');
         for (const [itemIndex, item] of step.Items.entries()) {
             if (hasValue(item.NextStepId) && hasValue(item.ServiceId)) return fail('выберите либо следующий шаг, либо услугу.', `action-${itemIndex}`);
             if (actionMode(item) === 'service' && !services().some(service => service.Id === item.ServiceId)) return fail('выберите услугу из справочника.', `service-${itemIndex}`);
             if (actionMode(item) === 'step' && !hasValue(item.NextStepId)) return fail('выберите следующий шаг.', `next-${itemIndex}`);
-            if (!item.Content.trim()) return fail(item.Type === 'Text' ? 'введите сообщение бота.' : 'введите надпись на кнопке.', `content-${itemIndex}`);
+            if (!item.Content.trim()) return fail(item.Type === 'Address' ? 'введите приглашение для ввода адреса.' : item.Type === 'Text' ? 'введите сообщение бота.' : 'введите надпись на кнопке.', `content-${itemIndex}`);
             if (item.NextStepId !== null && item.NextStepId !== undefined && !steps().some(candidate => candidate.Id === item.NextStepId)) return fail('выберите существующий шаг для перехода.', `next-${itemIndex}`);
             if (item.Type === 'Link') {
                 let valid = false;
@@ -391,7 +462,7 @@ function validationError() {
 }
 
 async function fetchConfig() {
-    const response = await fetch('/api/config', { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+    const response = await fetch('/api/config', { headers: { 'X-Editor-Sid': editorSid }, cache: 'no-store', signal: AbortSignal.timeout(3000) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Не удалось загрузить сценарий.');
     return data;
@@ -403,6 +474,13 @@ function acceptConfig(data) {
     state.config.Services ||= [];
     actionModes = new WeakMap();
     state.previewService = null;
+    state.previewAddress = null;
+    for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey']]) {
+        $(fieldId).value = state.config[key] || '';
+        $(fieldId).type = 'password';
+        $(`toggle-${fieldId}`).textContent = 'Показать';
+        $(`toggle-${fieldId}`).setAttribute('aria-pressed', 'false');
+    }
     $('bot-token').value = state.config.BotToken || '';
     $('bot-token').type = 'password';
     $('toggle-token').textContent = 'Показать';
@@ -473,7 +551,7 @@ async function save() {
     notice('Сохраняем сценарий и перезапускаем службу. Дождитесь сообщения о готовности…');
     try {
         const response = await fetch('/api/config', {
-            method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrf, 'If-Match': state.version },
+            method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Editor-Sid': editorSid, 'X-CSRF-Token': state.csrf, 'If-Match': state.version },
             body: JSON.stringify(state.config), signal: AbortSignal.timeout(10000)
         });
         const accepted = await response.json();
@@ -502,20 +580,35 @@ $('toggle-token').addEventListener('click', () => {
     $('toggle-token').textContent = show ? 'Скрыть' : 'Показать';
     $('toggle-token').setAttribute('aria-pressed', String(show));
 });
+for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey']]) {
+    $(fieldId).addEventListener('input', event => {
+        state.config[key] = event.target.value.trim();
+        state.dirty = true;
+        updateSaveState();
+    });
+    $(`toggle-${fieldId}`).addEventListener('click', () => {
+        const show = $(fieldId).type === 'password';
+        $(fieldId).type = show ? 'text' : 'password';
+        $(`toggle-${fieldId}`).textContent = show ? 'Скрыть' : 'Показать';
+        $(`toggle-${fieldId}`).setAttribute('aria-pressed', String(show));
+    });
+}
 $('add-step').addEventListener('click', addStep);
 $('add-service').addEventListener('click', addService);
 $('save').addEventListener('click', save);
-$('reset-preview').addEventListener('click', () => { state.previewService = null; state.preview = steps()[0].Id; renderPreview(); });
-$('preview-form').addEventListener('submit', event => {
+$('reset-preview').addEventListener('click', () => { previewRequestVersion++; state.previewAddressBusy = false; state.previewAddress = null; state.previewService = null; state.preview = steps()[0].Id; renderPreview(); });
+$('preview-form').addEventListener('submit', async event => {
     event.preventDefault();
-    if (!$('preview-text').value.trim()) return;
+    if (!$('preview-text').value.trim() || state.previewAddressBusy) return;
     const step = steps().find(candidate => candidate.Id === state.preview);
+    if (step?.Items.some(item => item.Type === 'Address')) {
+        await checkPreviewAddress(step, $('preview-text').value.trim());
+        return;
+    }
     const action = step?.Items.find(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
     if (action) {
-        if (hasValue(action.ServiceId)) state.previewService = action.ServiceId;
-        else state.preview = action.NextStepId;
+        applyPreviewAction(action);
         $('preview-text').value = '';
-        renderPreview();
     }
 });
 window.addEventListener('beforeunload', event => {

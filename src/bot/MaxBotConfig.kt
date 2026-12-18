@@ -13,7 +13,9 @@ import java.nio.file.Path
 data class MaxBotConfig(
     @SerializedName("Steps") val steps: List<BotStepConfig>,
     @SerializedName("BotToken") val botToken: String? = null,
-    @SerializedName("Services") val services: List<Service> = emptyList()
+    @SerializedName("Services") val services: List<Service> = emptyList(),
+    @SerializedName("DadataApiKey") val dadataApiKey: String? = null,
+    @SerializedName("DadataSecretKey") val dadataSecretKey: String? = null
 ) {
     fun effectiveToken(environmentToken: String?): String? =
         botToken?.takeIf { it.isNotBlank() } ?: environmentToken?.takeIf { it.isNotBlank() }
@@ -38,7 +40,7 @@ data class ChatItem(
     @SerializedName("ServiceId") val serviceId: Int? = null
 )
 
-enum class ChatItemType { Text, Button, Link }
+enum class ChatItemType { Text, Button, Link, Address }
 
 object MaxBotConfigLoader {
     private val gson = GsonBuilder().setStrictness(Strictness.STRICT).setPrettyPrinting().create()
@@ -50,7 +52,7 @@ object MaxBotConfigLoader {
     fun parse(json: String): MaxBotConfig {
         // Explicit parsing prevents Gson from bypassing Kotlin's non-null constructor contracts.
         val root = gson.fromJson(json, JsonElement::class.java).obj("config")
-        root.only("Steps", "BotToken", "Services")
+        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey")
         val services = if (!root.has("Services")) emptyList() else root.array("Services").mapIndexed { index, element ->
             val service = element.obj("Services[$index]")
             service.only("Id", "Name", "Price")
@@ -68,10 +70,14 @@ object MaxBotConfigLoader {
                 ChatItem(type, item.string("Content"), item.optionalInt("NextStepId"), item.optionalString("Url"), item.optionalInt("ServiceId"))
             })
         }
-        return MaxBotConfig(steps, root.optionalString("BotToken"), services).also(::validate)
+        return MaxBotConfig(steps, root.optionalString("BotToken"), services,
+            root.optionalString("DadataApiKey"), root.optionalString("DadataSecretKey")).also(::validate)
     }
 
     fun validate(config: MaxBotConfig) {
+        listOf("API-ключ DaData" to config.dadataApiKey, "Секретный ключ DaData" to config.dadataSecretKey).forEach { (name, value) ->
+            require(value.isNullOrEmpty() || value.none { it.isWhitespace() || it.isISOControl() }) { "$name не должен содержать пробелы или переносы строк." }
+        }
         require(config.botToken.isNullOrEmpty() || config.botToken.none { it.isWhitespace() || it.isISOControl() }) {
             "Токен бота не должен содержать пробелы или переносы строк."
         }
@@ -88,13 +94,13 @@ object MaxBotConfigLoader {
         require(ids.size == config.steps.size) { "Step Id must be unique" }
         config.steps.forEach { step ->
             require(step.items.isNotEmpty()) { "Step ${step.id}: Items must not be empty" }
-            require(step.items.count { it.type == ChatItemType.Text && (it.nextStepId != null || it.serviceId != null) } <= 1) {
-                "Шаг ${step.id}: действие после ответа может быть только у одного текста."
+            require(step.items.count { it.type == ChatItemType.Address || (it.type == ChatItemType.Text && (it.nextStepId != null || it.serviceId != null)) } <= 1) {
+                "Шаг ${step.id}: допускается один ввод адреса или одно действие после текстового ответа."
             }
-            require(step.items.count { it.type != ChatItemType.Text } <= 30) {
+            require(step.items.count { it.type == ChatItemType.Button || it.type == ChatItemType.Link } <= 30) {
                 "Step ${step.id}: maximum 30 buttons (one per row)"
             }
-            require(step.items.filter { it.type == ChatItemType.Text }.joinToString("\n\n") { it.content }.length <= 4000) {
+            require(step.items.filter { it.type == ChatItemType.Text || it.type == ChatItemType.Address }.joinToString("\n\n") { it.content }.length <= 4000) {
                 "Step ${step.id}: combined text exceeds 4000 characters"
             }
             step.items.forEach { item ->
