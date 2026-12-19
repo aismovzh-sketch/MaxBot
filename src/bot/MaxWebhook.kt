@@ -29,7 +29,7 @@ class MaxWebhook(private val bot: MaxBot, private val secret: String, private va
             Thread.currentThread().interrupt()
             registrationStatus = RegistrationStatus("error", "Регистрация webhook прервана. Перезапустите службу для повторной попытки.")
         } catch (_: Exception) {
-            registrationStatus = RegistrationStatus("error", "Не удалось зарегистрировать webhook. Проверьте токен, публичный HTTPS-адрес и соединение с MAX, затем перезапустите службу.")
+            registrationStatus = RegistrationStatus("error", "Не удалось зарегистрировать webhook. Служба продолжает работать. Проверьте токен, публичный HTTPS-адрес и соединение с MAX, затем перезапустите службу.")
             System.err.println("MAX webhook registration failed. Check bot token, HTTPS endpoint and connectivity; restart to retry.")
         }
     }

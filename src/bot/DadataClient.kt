@@ -11,7 +11,21 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 data class FormattedAddress(val formatted: String, val fiasId: String? = null, val needsReview: Boolean = false,
-    val latitude: Double? = null, val longitude: Double? = null, val city: String? = null, val coordinateQuality: Int? = null)
+    val latitude: Double? = null, val longitude: Double? = null, val city: String? = null, val coordinateQuality: Int? = null,
+    val fromLocation: Boolean = false)
+
+internal fun addressConfirmationHeading(address: FormattedAddress): String {
+    if (address.fromLocation) return "Проверьте указанное местоположение:"
+    val accuracy = when (address.coordinateQuality) {
+        1 -> "Координаты указывают на ближайший дом."
+        2 -> "Координаты определены только до улицы."
+        3 -> "Координаты определены только до населённого пункта."
+        4 -> "Координаты определены только до города."
+        else -> ""
+    }
+    return if (address.needsReview || accuracy.isNotEmpty()) "Адрес распознан неточно. $accuracy Проверьте адрес и точку на карте внимательно:"
+        else "Проверьте адрес:"
+}
 
 class CityAddressNormalizer(private val delegate: AddressNormalizer, private val city: String) : AddressNormalizer {
     override fun reverse(latitude: Double, longitude: Double): FormattedAddress? {
@@ -107,7 +121,8 @@ class DadataClient(
             fun text(name: String) = result.get(name)?.takeUnless { it.isJsonNull }?.asString
             val lat = text("geo_lat")?.toDoubleOrNull()?.takeIf { it.isFinite() && it in -90.0..90.0 }
             val lon = text("geo_lon")?.toDoubleOrNull()?.takeIf { it.isFinite() && it in -180.0..180.0 }
-            return FormattedAddress(formatted, text("fias_id"), quality != 0, lat, lon, text("city"), text("qc_geo")?.toIntOrNull())
+            val geoQuality = text("qc_geo")?.toIntOrNull()
+            return FormattedAddress(formatted, text("fias_id"), quality != 0 || (geoQuality != null && geoQuality > 0), lat, lon, text("city"), geoQuality)
         } catch (_: RuntimeException) {
             throw IOException("Invalid DaData response")
         }

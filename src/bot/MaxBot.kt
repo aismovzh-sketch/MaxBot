@@ -248,12 +248,12 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
     private fun onAddressInput(conversation: Conversation, current: Session, index: Int, input: String? = null, eventKey: String, location: GeoPoint? = null) {
         var error: String? = null
         val candidate = when {
+            location != null -> location.asAddress()
             input != null && input.length > 300 -> { error = "Адрес слишком длинный. Введите не больше 300 символов."; null }
             addressNormalizer == null -> { error = "Проверка адреса временно недоступна. Попробуйте позже."; null }
             else -> try {
                 // Reuse a successful paid lookup when MAX retries after a message-send failure.
-                normalized.getOrPut(eventKey) { CachedAddress(if (location == null) addressNormalizer.normalize(requireNotNull(input))
-                    else addressNormalizer.reverse(location.latitude, location.longitude)) }.result
+                normalized.getOrPut(eventKey) { CachedAddress(addressNormalizer.normalize(requireNotNull(input))) }.result
             } catch (_: IOException) { error = "Не удалось проверить адрес. Попробуйте отправить его ещё раз позже."; null }
         }
         if (candidate == null) {
@@ -276,7 +276,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
     private fun render(session: Session): JsonObject {
         session.address?.let { address ->
             if (address.confirmed) return message("Адрес подтверждён:\n\n${address.candidate.formatted}", emptyList())
-            val warning = if (address.candidate.needsReview) "Проверьте внимательно: в адресе возможна неоднозначность.\n\n" else "Проверьте адрес:\n\n"
+            val warning = addressConfirmationHeading(address.candidate) + "\n\n"
             return message("$warning${address.candidate.formatted}\n\nВсё верно?", listOf(
                 listOf(mapOf("type" to "callback", "text" to "Подтвердить", "payload" to "address:confirm:${session.revision}")),
                 listOf(mapOf("type" to "callback", "text" to "Ввести заново", "payload" to "address:retry:${session.revision}"))

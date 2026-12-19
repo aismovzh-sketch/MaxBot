@@ -7,6 +7,7 @@ data class GeoPoint(val latitude: Double, val longitude: Double) {
     init {
         require(latitude.isFinite() && longitude.isFinite() && latitude in -90.0..90.0 && longitude in -180.0..180.0) { "Invalid location coordinates" }
     }
+    fun asAddress() = FormattedAddress("Указанное местоположение: $latitude, $longitude", latitude = latitude, longitude = longitude, fromLocation = true)
     companion object {
         fun fromBody(body: JsonObject): GeoPoint? {
             val attachments = body.get("attachments")?.takeUnless { it.isJsonNull } ?: return null

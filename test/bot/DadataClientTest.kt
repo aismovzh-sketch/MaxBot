@@ -10,6 +10,29 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class DadataClientTest {
+    @Test fun `Ishim street coordinates are parsed as an approximate recognized address without a configured city`() {
+        val body = AtomicReference<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/clean/address") { exchange -> exchange.use {
+            assertEquals("POST", it.requestMethod)
+            assertEquals("Token test-api", it.requestHeaders.getFirst("Authorization"))
+            assertEquals("test-secret", it.requestHeaders.getFirst("X-Secret"))
+            assertEquals("application/json", it.requestHeaders.getFirst("Accept"))
+            body.set(it.requestBody.readAllBytes().toString(Charsets.UTF_8))
+            val response = """[{"result":"Тюменская обл, г Ишим, ул Лермонтова, д 39","city":"Ишим","house":"39","qc":0,"qc_geo":2,"geo_lat":"56.1137662","geo_lon":"69.4664003"}]""".toByteArray()
+            it.sendResponseHeaders(200, response.size.toLong()); it.responseBody.write(response)
+        } }
+        server.start()
+        try {
+            val client = DadataClient("test-api", "test-secret", "http://127.0.0.1:${server.address.port}/api/v1/clean/address")
+            val result = CityAddressNormalizer(client, "").normalize("Ишим, Лермонтова 39")!!
+            assertEquals("Ишим, Лермонтова 39", JsonParser.parseString(body.get()).asJsonArray.single().asString)
+            assertTrue(result.needsReview); assertEquals(2, result.coordinateQuality)
+            assertTrue(addressConfirmationHeading(result).contains("Адрес распознан неточно"))
+            assertTrue(addressConfirmationHeading(result).contains("до улицы"))
+        } finally { server.stop(0) }
+    }
+
     @Test fun `reverse geocoding sends numeric coordinates and accepts only a house with reliable coordinates`() {
         val requestBody = AtomicReference<String>()
         val response = AtomicReference("""{"suggestions":[{"value":"г Москва, ул Тверская, д 10","data":{"house":"10","city":"Москва","geo_lat":"55.76","geo_lon":"37.61","qc_geo":"0","fias_id":"house-id"}}]}""")

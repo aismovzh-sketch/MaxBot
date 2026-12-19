@@ -32,6 +32,29 @@ class WebServiceTest {
     private val original = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Первый сценарий")))))
     private val updated = MaxBotConfig(listOf(BotStepConfig(7, listOf(ChatItem(ChatItemType.Text, "Обновлённый сценарий")))))
 
+    @Test fun `failed registration leaves HTTP service editor and webhook handler operational`() {
+        for (failure in listOf(java.io.IOException("private registration failure"), IllegalArgumentException("invalid webhook URL"))) {
+            val directory = Files.createTempDirectory("failed-registration-")
+            val path = directory.resolve("bot.json")
+            Files.writeString(path, MaxBotConfigLoader.serialize(original))
+            val api = RecordingApi()
+            val service = WebService(path, editorSid = editorSid, port = 0) { config -> MaxWebhook(MaxBot(config, api), "test-secret") { throw failure } }
+            try {
+                service.start()
+                val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+                while (getConfig(service).getAsJsonObject("webhookRegistration").get("state").asString != "error" && System.nanoTime() < deadline) Thread.sleep(25)
+                val status = getConfig(service).getAsJsonObject("webhookRegistration")
+                assertEquals("error", status.get("state").asString)
+                assertTrue(status.get("message").asString.contains("продолжает работать"))
+                assertEquals(200, client.send(HttpRequest.newBuilder(url(service, "/")).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode())
+                val event = """{"update_type":"bot_started","timestamp":123,"chat_id":10,"user":{"user_id":20}}"""
+                val result = client.send(HttpRequest.newBuilder(url(service, "/max/webhook")).header("X-Max-Bot-Api-Secret", "test-secret")
+                    .POST(HttpRequest.BodyPublishers.ofString(event)).build(), HttpResponse.BodyHandlers.discarding())
+                assertEquals(200, result.statusCode()); assertEquals(1, api.messages.size)
+            } finally { service.close(); Files.deleteIfExists(path); Files.deleteIfExists(directory) }
+        }
+    }
+
     @Test fun `webhook registers after listener is ready on startup and after every editor restart`() {
         val directory = Files.createTempDirectory("max-registration-test-")
         val path = directory.resolve("bot.json")

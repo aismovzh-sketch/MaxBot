@@ -11,6 +11,7 @@ import bot.requestLocationButton
 import bot.FormattedAddress
 import bot.GeoPoint
 import bot.RestartConversation
+import bot.addressConfirmationHeading
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.io.IOException
@@ -37,7 +38,6 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
 
     @Synchronized fun select(chatId: Long, userId: Long, service: Service, eventKey: String): JsonObject {
         replay(eventKey, chatId, userId)?.let { return it }
-        if (normalizer == null || config.city.isBlank()) throw RestartConversation("Оформление заказа временно недоступно.")
         val amount = runCatching { service.price.setScale(2, RoundingMode.UNNECESSARY) }.getOrNull()
         if (amount == null || amount.signum() <= 0) throw RestartConversation("Эту услугу пока нельзя заказать.")
         val draft = CheckoutDraft(chatId = chatId, userId = userId, serviceName = service.name, price = amount.toPlainString(), serviceId = service.id)
@@ -48,12 +48,13 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         replay(eventKey, chatId, userId)?.let { return it }
         val order = store.latestOrder(chatId, userId) ?: return null
         val service = config.services.singleOrNull { it.id == order.ServiceId } ?: return null
-        if (normalizer == null || config.city.isBlank()) return null
         val amount = runCatching { service.price.setScale(2, RoundingMode.UNNECESSARY) }.getOrNull() ?: return null
         if (amount.signum() <= 0) return null
+        val source = store.findByPayment(order.PaymentId)?.address
         val previous = CheckoutDraft(chatId = chatId, userId = userId, serviceName = service.name, price = amount.toPlainString(),
             serviceId = service.id, stage = "REORDER_CONFIRM",
-            address = FormattedAddress(order.Address, latitude = order.AddressLatitude, longitude = order.AddressLongitude))
+            address = FormattedAddress(order.Address, latitude = order.AddressLatitude, longitude = order.AddressLongitude,
+                needsReview = source?.needsReview ?: false, coordinateQuality = source?.coordinateQuality, fromLocation = source?.fromLocation ?: false))
         return commit(previous, eventKey, prompt(previous))
     }
 
@@ -63,7 +64,8 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         return when (draft.stage) {
             "ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM" -> {
                 if (text.isBlank() || text.length > 300) throw RestartConversation("Адрес должен содержать от 1 до 300 символов.")
-                resolveAddress(draft, eventKey, false) { normalizer?.normalize(text) }
+                if (normalizer == null) throw RestartConversation("Для проверки текстового адреса укажите ключи DaData. Можно использовать местоположение.")
+                resolveAddress(draft, eventKey) { normalizer.normalize(text) }
             }
             "EMAIL" -> {
                 val email = text.trim()
@@ -97,19 +99,20 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         replay(eventKey, chatId, userId)?.let { return it }
         val draft = store.current(chatId, userId) ?: return null
         if (draft.stage !in setOf("ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM")) throw RestartConversation("На этом шаге местоположение не ожидается.")
-        return resolveAddress(draft, eventKey, true) { normalizer?.reverse(point.latitude, point.longitude) }
+        return resolveAddress(draft, eventKey) { point.asAddress() }
     }
 
-    private fun resolveAddress(draft: CheckoutDraft, key: String, fromLocation: Boolean, lookup: () -> FormattedAddress?): JsonObject {
+    private fun resolveAddress(draft: CheckoutDraft, key: String, lookup: () -> FormattedAddress?): JsonObject {
         val address = try { lookup() } catch (_: IOException) {
             throw RestartConversation("Не удалось проверить адрес.")
         }
         if (address?.latitude == null || address.longitude == null || !address.latitude.isFinite() || !address.longitude.isFinite() ||
-            address.latitude !in -90.0..90.0 || address.longitude !in -180.0..180.0 || (address.coordinateQuality != null && address.coordinateQuality !in 0..1)) {
-            throw RestartConversation("Не удалось определить адрес дома в городе ${config.city}.")
+            address.latitude !in -90.0..90.0 || address.longitude !in -180.0..180.0 || (address.coordinateQuality != null && address.coordinateQuality !in 0..4)) {
+            val place = config.city.trim().takeIf { it.isNotEmpty() }?.let { " в городе $it" }.orEmpty()
+            throw RestartConversation("Не удалось определить адрес с координатами$place.")
         }
         val next = draft.copy(stage = "ADDRESS_CONFIRM", address = address, nonce = nonce())
-        val heading = if (fromLocation) "Ближайший адрес по местоположению. Проверьте дом внимательно:" else "Проверьте адрес:"
+        val heading = addressConfirmationHeading(address)
         return commit(next, key, message("$heading\n\n${address.formatted}\n\nВсё верно?", listOf(
             callback("Подтвердить", next, "confirm"), callback("Ввести заново", next, "address"))).withAddressLocation(address))
     }
@@ -223,10 +226,10 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     }
     private fun commit(draft: CheckoutDraft, key: String, body: JsonObject): JsonObject { store.transition(draft, key, body); return body }
     private fun prompt(draft: CheckoutDraft): JsonObject = when (draft.stage) {
-        "REORDER_CONFIRM" -> message("Повторить последнюю услугу на тот же адрес?\n\nУслуга: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\nАдрес: ${draft.address!!.formatted}\n\nПосле подтверждения укажите контакты и новую дату.",
+        "REORDER_CONFIRM" -> message("Повторить последнюю услугу на тот же адрес?\n\nУслуга: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\nАдрес: ${draft.address!!.formatted}\n\n${if (draft.address.needsReview || (draft.address.coordinateQuality ?: 0) > 0) addressConfirmationHeading(draft.address) + "\n\n" else ""}После подтверждения укажите контакты и новую дату.",
             listOf(callback("Да, заказать снова", draft, "repeat"), callback("Обычный выбор", draft, "menu"))).withAddressLocation(draft.address)
         "ADDRESS_CHOICE" -> message("Вы выбрали: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\n\nВведите адрес вручную или укажите местоположение. Как вам удобнее?", addressButtons(draft))
-        "ADDRESS" -> message("Введите адрес: улицу и дом. Город ${config.city} добавится автоматически, если вы его не указали.", listOf(requestLocationButton()))
+        "ADDRESS" -> message(if (config.city.isBlank()) "Введите адрес: город, улицу и дом." else "Введите адрес: улицу и дом. Город ${config.city.trim()} добавится автоматически, если вы его не указали.", listOf(requestLocationButton()))
         "EMAIL" -> message("Адрес подтверждён: ${draft.address!!.formatted}\n\nВведите email для получения чека.")
         "PHONE" -> message("Введите номер телефона для связи, например +7 999 123-45-67.")
         "DATE" -> message("Когда нужна услуга? Введите дату в формате ДД.ММ.ГГГГ.")

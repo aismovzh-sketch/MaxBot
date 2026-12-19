@@ -112,8 +112,8 @@ class CheckoutTest {
         resumed.markDelivered("addr"); assertTrue(OrderStore(path).delivered("addr"))
     }
 
-    @Test fun `ambiguous coordinates require reentry and old confirmation is rejected`() {
-        val db = store(); var candidate = address.copy(coordinateQuality = 2)
+    @Test fun `missing coordinates are rejected and old confirmation is rejected after reentry`() {
+        val db = store(); var candidate = address.copy(coordinateQuality = 5, latitude = null)
         val checkout = CheckoutService(config, db, AddressNormalizer { candidate }, Gateway(), null, clock)
         checkout.select(10, 20, config.services.first(), "select")
         assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "Москва", "vague") }
@@ -179,7 +179,7 @@ class CheckoutTest {
         api.fail = false
         bot = MaxBot(config, api, checkout = checkout())
         bot.handle(message); bot.handle(message)
-        assertEquals(1, calls)
+        assertEquals(0, calls)
         assertTrue(api.sent.last().get("text").asString.contains("первому шагу"))
         assertNull(OrderStore(path).current(10, 20))
         bot.handle(click("select-new", buttons(api.sent.last())))
@@ -221,7 +221,7 @@ class CheckoutTest {
         assertTrue(checkout.text(10, 20, "Тверская 10", "address")!!.get("text").asString.contains("Всё верно"))
     }
 
-    @Test fun `location candidate is durable reused and only confirmation advances to email`() {
+    @Test fun `raw location is durable reused and only confirmation advances to email without provider calls`() {
         val path = Files.createTempDirectory("location-checkout-").resolve("orders.sqlite")
         val db = OrderStore(path); var calls = 0
         val normalizer = object : AddressNormalizer {
@@ -235,22 +235,25 @@ class CheckoutTest {
         first.select(10, 20, config.services.first(), "select")
         val candidate = first.location(10, 20, GeoPoint(55.761, 37.611), "geo")!!
         assertEquals("ADDRESS_CONFIRM", db.current(10, 20)!!.stage)
-        assertTrue(candidate.get("text").asString.contains("Ближайший адрес"))
+        assertTrue(candidate.get("text").asString.contains("указанное местоположение"))
         assertTrue(db.current(10, 20)!!.email.isEmpty())
         val reopened = CheckoutService(config, OrderStore(path), normalizer, Gateway(), null, clock)
         assertEquals(candidate, reopened.location(10, 20, GeoPoint(55.761, 37.611), "geo"))
         reopened.callback(10, 20, buttons(candidate), "confirm")
         assertEquals("EMAIL", db.current(10, 20)!!.stage)
-        assertEquals(address, db.current(10, 20)!!.address)
+        assertEquals(GeoPoint(55.761, 37.611).asAddress(), db.current(10, 20)!!.address)
         assertThrows(RestartConversation::class.java) { reopened.location(10, 20, GeoPoint(55.761, 37.611), "unexpected") }
-        assertEquals(1, calls)
+        assertEquals(0, calls)
         assertEquals("EMAIL", db.current(10, 20)!!.stage)
     }
 
-    @Test fun `unmatched foreign city or unavailable location requests dialog reset`() {
+    @Test fun `unmatched foreign city or unavailable text address requests dialog reset`() {
         val db = store(); var candidate: FormattedAddress? = address.copy(city = "Казань"); var fail = false
         val lookup = object : AddressNormalizer {
-            override fun normalize(address: String): FormattedAddress? = candidate
+            override fun normalize(address: String): FormattedAddress? {
+                if (fail) throw IOException("private provider error")
+                return candidate
+            }
             override fun reverse(latitude: Double, longitude: Double): FormattedAddress? {
                 if (fail) throw IOException("private provider error")
                 return candidate
@@ -258,13 +261,13 @@ class CheckoutTest {
         }
         val checkout = CheckoutService(config, db, CityAddressNormalizer(lookup, "Москва"), Gateway(), null, clock)
         checkout.select(10, 20, config.services.first(), "select")
-        assertThrows(RestartConversation::class.java) { checkout.location(10, 20, GeoPoint(55.7, 37.6), "foreign") }
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "Другой город, дом 1", "foreign") }
         assertNull(db.current(10, 20)!!.address)
         candidate = null
-        assertThrows(RestartConversation::class.java) { checkout.location(10, 20, GeoPoint(55.7, 37.6), "unmatched") }
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "Адрес", "unmatched") }
         assertEquals("ADDRESS_CHOICE", db.current(10, 20)!!.stage)
         fail = true
-        val failure = assertThrows(RestartConversation::class.java) { checkout.location(10, 20, GeoPoint(55.7, 37.6), "failure") }
+        val failure = assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "Адрес", "failure") }
         assertFalse(failure.message!!.contains("private"))
         assertNull(db.current(10, 20)!!.address)
     }

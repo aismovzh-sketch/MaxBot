@@ -25,7 +25,7 @@ class MaxBotAddressTest {
         BotStepConfig(20, listOf(ChatItem(ChatItemType.Text, "Следующий шаг")))
     ), services = listOf(Service(0, "Доставка", BigDecimal("100.50"))))
 
-    @Test fun `location without text is accepted after native choice and duplicate lookup is avoided`() {
+    @Test fun `location without text is accepted without looking up an address`() {
         var calls = 0
         val geoNormalizer = object : AddressNormalizer {
             override fun normalize(address: String): FormattedAddress? = throw AssertionError("Not text")
@@ -42,11 +42,12 @@ class MaxBotAddressTest {
         assertEquals("request_geo_location", request.get("type").asString); assertFalse(request.get("quick").asBoolean)
         val update = location("geo", 55.761, 37.611)
         bot.handle(update); bot.handle(update)
-        assertEquals(1, calls)
+        assertEquals(0, calls)
         assertNull(bot.confirmedAddress(10, 20, 10))
         bot.handle(click("confirm", payload(api.messages.last().second)))
         assertEquals("Следующий шаг", api.answers.last().first!!.get("text").asString)
-        assertEquals(55.76, bot.confirmedAddress(10, 20, 10)!!.latitude!!, 0.00001)
+        assertEquals(55.761, bot.confirmedAddress(10, 20, 10)!!.latitude!!, 0.00001)
+        assertTrue(bot.confirmedAddress(10, 20, 10)!!.fromLocation)
     }
 
     @Test fun `manual choice accepts text with nullable attachments and invalid location cannot advance`() {

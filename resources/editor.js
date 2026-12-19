@@ -319,7 +319,7 @@ function renderPreview() {
     if (state.previewAddress && state.previewAddress.stepId === step?.Id) {
         const pending = state.previewAddress;
         container.append(node('div', { class: 'message-bubble' }, pending.confirmed ? `Адрес подтверждён:\n\n${pending.formatted}` :
-            `${pending.needsReview ? 'Проверьте внимательно: в адресе возможна неоднозначность.' : 'Проверьте адрес:'}\n\n${pending.formatted}\n\nВсё верно?`));
+            `${pending.needsReview || pending.coordinateQuality > 0 ? 'Адрес распознан неточно. Проверьте адрес и точку на карте внимательно.' : 'Проверьте адрес:'}\n\n${pending.formatted}\n\nВсё верно?`));
         if (!pending.confirmed && Number.isFinite(pending.latitude) && Number.isFinite(pending.longitude)) {
             const mapUrl = new URL('https://yandex.ru/maps/');
             mapUrl.searchParams.set('pt', `${pending.longitude},${pending.latitude},pm2rdm`);
@@ -343,7 +343,7 @@ function renderPreview() {
         container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\nВведите адрес вручную или укажите местоположение.\n\nВ боте далее: подтверждение адреса → email → телефон → дата → ссылка на оплату.`),
             node('div', { class: 'preview-buttons' },
                 button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button'),
-                button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот найдёт ближайший дом через DaData и попросит подтвердить адрес.'), 'preview-button'),
+                button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот покажет отправленную точку для подтверждения и сохранит её координаты без обращения к DaData.'), 'preview-button'),
                 button('Заказать еще раз', () => {
                 state.previewService = null;
                 state.previewAddress = null;

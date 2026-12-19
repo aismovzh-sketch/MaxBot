@@ -24,11 +24,7 @@ fun main() {
 
     val host = System.getenv("HOST") ?: "127.0.0.1"
     val orders = OrderApplication(Path.of(System.getenv("ORDERS_DB_PATH") ?: "data/orders.sqlite")) { it.effectiveToken(environmentToken) }
-    val service = WebService(configPath, editorSid = EDITOR_SID, host = host, port = port, orders = orders, validateConfig = { config ->
-        if (config.effectiveToken(environmentToken) != null && MAX_WEBHOOK_URL.isNotBlank()) {
-            MaxApiClient.validateWebhookUrl(MAX_WEBHOOK_URL)
-        }
-    }) { config ->
+    val service = WebService(configPath, editorSid = EDITOR_SID, host = host, port = port, orders = orders) { config ->
         config.effectiveToken(environmentToken)?.let { token ->
             val api = MaxApiClient(token)
             val registration: (() -> Unit)? = if (MAX_WEBHOOK_URL.isBlank()) null else {
