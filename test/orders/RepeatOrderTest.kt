@@ -94,7 +94,7 @@ class RepeatOrderTest {
         fun click(id: String, payload: String) = JsonParser.parseString("""{"update_type":"message_callback","callback":{"callback_id":"$id","payload":"$payload","user":{"user_id":20}},"message":{"recipient":{"chat_id":10,"chat_type":"dialog"}}}""").asJsonObject
         var bot = MaxBot(config, api, checkout = checkout())
         val again = click("again", "order:again:${old.id}:${old.nonce}")
-        api.failNext = true; assertThrows(IOException::class.java) { bot.handle(again) }
+        bot.handle(again)
         val offerId = db.current(10, 20)!!.id
         bot = MaxBot(config, api, checkout = checkout()); bot.handle(again)
         assertEquals(offerId, db.current(10, 20)!!.id)

@@ -41,8 +41,6 @@ class MaxBotAddressTest {
         val request = buttons(choice)[1].asJsonArray[0].asJsonObject
         assertEquals("request_geo_location", request.get("type").asString); assertFalse(request.get("quick").asBoolean)
         val update = location("geo", 55.761, 37.611)
-        api.failNext = true
-        assertThrows(IOException::class.java) { bot.handle(update) }
         bot.handle(update); bot.handle(update)
         assertEquals(1, calls)
         assertNull(bot.confirmedAddress(10, 20, 10))
@@ -56,7 +54,8 @@ class MaxBotAddressTest {
         bot.handle(start())
         bot.handle(click("manual", payload(api.messages.last().second)))
         assertTrue(api.answers.last().first!!.get("text").asString.contains("Введите адрес"))
-        assertThrows(IllegalArgumentException::class.java) { bot.handle(location("bad", 91.0, 37.6)) }
+        bot.handle(location("bad", 91.0, 37.6))
+        assertTrue(api.messages.last().second.get("text").asString.contains("первому шагу"))
         assertEquals(0, normalizer.calls)
         val text = input("text", "Тверская 10")
         text.getAsJsonObject("message").getAsJsonObject("body").add("attachments", com.google.gson.JsonNull.INSTANCE)
@@ -110,7 +109,7 @@ class MaxBotAddressTest {
         assertEquals("Введите адрес", api.answers.last().first!!.get("text").asString)
         assertEquals(1, normalizer.calls)
         bot.handle(click("stale", payload(first)))
-        assertTrue(api.answers.last().second!!.contains("устарела"))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
         normalizer.result = FormattedAddress("г Самара, ул Авроры, д 7")
         bot.handle(input("second", "Другой адрес"))
         bot.handle(click("confirm", payload(api.messages.last().second)))
@@ -127,7 +126,8 @@ class MaxBotAddressTest {
         bot.handle(input("second", "Другой адрес"))
         bot.handle(click("old", stalePayload))
         assertNull(bot.confirmedAddress(10, 20, 10))
-        assertTrue(api.answers.last().second!!.contains("устарела"))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
+        bot.handle(input("fresh", "Другой адрес"))
         bot.handle(click("new", payload(api.messages.last().second)))
         assertEquals(normalizer.result, bot.confirmedAddress(10, 20, 10))
     }
@@ -156,31 +156,33 @@ class MaxBotAddressTest {
         assertNull(bot.confirmedAddress(10, 20, 10))
     }
 
-    @Test fun `successful paid lookup is reused when MAX message delivery fails`() {
+    @Test fun `MAX message failure resets the address dialog without repeating lookup`() {
         val bot = MaxBot(config(), api, normalizer)
         bot.handle(start())
         val update = input("address", "Адрес")
         api.failNext = true
-        assertThrows(IOException::class.java) { bot.handle(update) }
+        bot.handle(update)
         assertNull(bot.confirmedAddress(10, 20, 10))
         bot.handle(update)
         bot.handle(update)
         assertEquals(1, normalizer.calls)
         assertEquals(2, api.messages.size)
+        assertTrue(api.messages.last().second.get("text").asString.contains("первому шагу"))
     }
 
-    @Test fun `failed confirmation is retryable and does not commit address early`() {
+    @Test fun `failed confirmation discards address and resets the dialog`() {
         val bot = MaxBot(config(), api, normalizer)
         bot.handle(start())
         bot.handle(input("address", "Адрес"))
         val confirm = click("confirm", payload(api.messages.last().second))
         api.failNext = true
-        assertThrows(IOException::class.java) { bot.handle(confirm) }
+        bot.handle(confirm)
         assertNull(bot.confirmedAddress(10, 20, 10))
         bot.handle(confirm)
         bot.handle(confirm)
-        assertEquals(normalizer.result, bot.confirmedAddress(10, 20, 10))
+        assertNull(bot.confirmedAddress(10, 20, 10))
         assertEquals(1, api.answers.size)
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
     }
 
     @Test fun `confirmation can finish the step or select a service`() {
@@ -209,10 +211,10 @@ class MaxBotAddressTest {
         val pending = payload(api.messages.last().second)
         bot.handle(click("other-chat", pending, 99))
         assertNull(bot.confirmedAddress(10, 20, 10))
-        assertTrue(api.answers.last().second!!.contains("устарела"))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
         bot.handle(input("start", "/start"))
         bot.handle(click("stale", pending))
-        assertTrue(api.answers.last().second!!.contains("устарела"))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
     }
 
     private fun start() = json(mapOf("update_type" to "bot_started", "timestamp" to 123, "chat_id" to 10, "user" to mapOf("user_id" to 20)))

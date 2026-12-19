@@ -42,32 +42,32 @@ class MaxBotTest {
         val reorder = payment.getAsJsonArray("attachments")[0].asJsonObject.requiredObject("payload")
             .getAsJsonArray("buttons")[0].asJsonArray[0].asJsonObject
         assertEquals("Заказать еще раз", reorder.get("text").asString)
-        serviceBot.handle(callback("old-menu", oldButton))
-        assertTrue(api.answers.last().second!!.contains("устарела"))
         val restartPayload = reorder.get("payload").asString
         serviceBot.handle(callback("restart", restartPayload))
         assertEquals("Выберите услугу", api.answers.last().first!!.get("text").asString)
         assertTrue(payload(api.answers.last().first!!).startsWith("step:42:"))
         serviceBot.handle(callback("old-restart", restartPayload))
-        assertTrue(api.answers.last().second!!.contains("устарела"))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
     }
 
-    @Test fun `service selection and reorder remain retryable after api failure`() {
+    @Test fun `service selection and reorder return to first step after api failure`() {
         val serviceBot = MaxBot(serviceConfig(), api)
         serviceBot.handle(start())
         val select = callback("select", payload(api.messages.last().second))
         api.failNext = true
-        assertThrows(IOException::class.java) { serviceBot.handle(select) }
+        serviceBot.handle(select)
         serviceBot.handle(select)
         serviceBot.handle(select)
         assertEquals(1, api.answers.size)
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
+        serviceBot.handle(callback("select-new", payload(api.answers.last().first!!)))
         val reorder = callback("reorder", payload(api.answers.last().first!!))
         api.failNext = true
-        assertThrows(IOException::class.java) { serviceBot.handle(reorder) }
         serviceBot.handle(reorder)
         serviceBot.handle(reorder)
-        assertEquals(2, api.answers.size)
-        assertEquals("Выберите услугу", api.answers.last().first!!.get("text").asString)
+        serviceBot.handle(reorder)
+        assertEquals(3, api.answers.size)
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("Выберите услугу"))
     }
 
     @Test fun `text answer can select a service and payment waits for reorder`() {
@@ -77,9 +77,9 @@ class MaxBotTest {
         val payment = api.messages.last().second
         assertEquals("оплатите услугу Консультация 1234.5600", payment.get("text").asString)
         serviceBot.handle(message("extra", "Еще текст"))
-        assertEquals(2, api.messages.size)
+        assertEquals(3, api.messages.size)
         serviceBot.handle(callback("restart", payload(payment)))
-        assertEquals("Напишите ответ", api.answers.last().first!!.get("text").asString)
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("Напишите ответ"))
     }
 
     @Test fun `start renders text callback and link buttons`() {
@@ -97,8 +97,7 @@ class MaxBotTest {
         bot.handle(callback("a", oldPayload))
         assertTrue(api.answers.last().first!!.get("text").asString.contains("сценарий"))
         bot.handle(callback("b", oldPayload))
-        assertNull(api.answers.last().first)
-        assertTrue(api.answers.last().second!!.contains("устарела"))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
     }
 
     @Test fun `text reply advances once and repeated updates are ignored`() {
@@ -116,20 +115,20 @@ class MaxBotTest {
         val oldPayload = payload(api.messages.last().second)
         bot.handle(message("restart", "/start"))
         bot.handle(callback("a", oldPayload))
-        assertTrue(api.answers.last().second!!.contains("устарела"))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("первому шагу"))
         bot.handle(callback("b", payload(api.messages.last().second), chatId = 99))
-        assertNull(api.answers.last().first)
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("Добро пожаловать"))
     }
 
-    @Test fun `failed callback can be retried without advancing state`() {
+    @Test fun `failed callback resets to first step and duplicate update is ignored`() {
         bot.handle(start())
         val click = callback("a", payload(api.messages.last().second))
         api.failNext = true
-        assertThrows(IOException::class.java) { bot.handle(click) }
+        bot.handle(click)
         bot.handle(click)
         bot.handle(click)
         assertEquals(1, api.answers.size)
-        assertTrue(api.answers.single().first!!.get("text").asString.contains("сценарий"))
+        assertTrue(api.answers.single().first!!.get("text").asString.contains("первому шагу"))
     }
 
     @Test fun `bot messages do not start conversations`() {

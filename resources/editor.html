@@ -74,6 +74,7 @@
                     <option value="4">ЕНВД</option><option value="5">ЕСХН</option><option value="6">Патент</option>
                 </select></label>
                 <p>Укажите ставки, соответствующие вашему магазину и кассе. В личном кабинете ЮKassa подключите уведомления payment.succeeded и payment.canceled на https://ваш-домен.ru/yookassa/webhook. После оплаты бот автоматически подтвердит заказ.</p>
+                <p>Если shopId, секретный ключ или адрес возврата не заполнены, вместо оплаты бот покажет «&lt;здесь будет ссылка на оплату&gt;» и сохранит заказ как оплаченный. Списание денег и отправка чека в этом режиме не выполняются.</p>
             </div>
         </section>
         <details class="panel services-panel" id="services-editor" open>

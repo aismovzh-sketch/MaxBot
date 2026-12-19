@@ -32,7 +32,7 @@ class MaxHttpTest {
             assertEquals(405, client.send(HttpRequest.newBuilder(URI(url)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode())
             val event = """{"update_type":"bot_started","timestamp":123,"chat_id":10,"user":{"user_id":20}}"""
             api.failNext = true
-            assertEquals(502, post(event))
+            assertEquals(200, post(event))
             assertEquals(200, post(event))
             assertEquals(200, post(event))
             assertEquals(1, api.messages.size)

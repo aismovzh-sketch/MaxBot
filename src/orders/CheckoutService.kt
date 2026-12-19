@@ -10,6 +10,7 @@ import bot.withAddressLocation
 import bot.requestLocationButton
 import bot.FormattedAddress
 import bot.GeoPoint
+import bot.RestartConversation
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.io.IOException
@@ -36,9 +37,9 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
 
     @Synchronized fun select(chatId: Long, userId: Long, service: Service, eventKey: String): JsonObject {
         replay(eventKey, chatId, userId)?.let { return it }
-        if (normalizer == null || payments == null || config.city.isBlank()) return message("Оформление заказа временно недоступно. Попробуйте позже.")
+        if (normalizer == null || config.city.isBlank()) throw RestartConversation("Оформление заказа временно недоступно.")
         val amount = runCatching { service.price.setScale(2, RoundingMode.UNNECESSARY) }.getOrNull()
-        if (amount == null || amount.signum() <= 0) return message("Эту услугу пока нельзя оплатить. Свяжитесь с исполнителем.")
+        if (amount == null || amount.signum() <= 0) throw RestartConversation("Эту услугу пока нельзя заказать.")
         val draft = CheckoutDraft(chatId = chatId, userId = userId, serviceName = service.name, price = amount.toPlainString(), serviceId = service.id)
         return commit(draft, eventKey, prompt(draft))
     }
@@ -47,7 +48,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         replay(eventKey, chatId, userId)?.let { return it }
         val order = store.latestOrder(chatId, userId) ?: return null
         val service = config.services.singleOrNull { it.id == order.ServiceId } ?: return null
-        if (normalizer == null || payments == null || config.city.isBlank()) return null
+        if (normalizer == null || config.city.isBlank()) return null
         val amount = runCatching { service.price.setScale(2, RoundingMode.UNNECESSARY) }.getOrNull() ?: return null
         if (amount.signum() <= 0) return null
         val previous = CheckoutDraft(chatId = chatId, userId = userId, serviceName = service.name, price = amount.toPlainString(),
@@ -61,22 +62,22 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         val draft = store.current(chatId, userId) ?: return null
         return when (draft.stage) {
             "ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM" -> {
-                if (text.isBlank() || text.length > 300) return commit(draft, eventKey, message("Введите город, улицу и дом, не больше 300 символов."))
+                if (text.isBlank() || text.length > 300) throw RestartConversation("Адрес должен содержать от 1 до 300 символов.")
                 resolveAddress(draft, eventKey, false) { normalizer?.normalize(text) }
             }
             "EMAIL" -> {
                 val email = text.trim()
                 if (email.length > 254 || !email.matches(Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")))
-                    return commit(draft, eventKey, message("Введите email для получения чека, например name@example.ru."))
+                    throw RestartConversation("Не удалось распознать email.")
                 val next = draft.copy(email = email, stage = "PHONE", nonce = nonce())
                 commit(next, eventKey, prompt(next))
             }
             "PHONE" -> {
-                if (!text.matches(Regex("[+0-9() .-]+"))) return commit(draft, eventKey, message("Введите телефон для связи, например +7 999 123-45-67."))
+                if (!text.matches(Regex("[+0-9() .-]+"))) throw RestartConversation("Не удалось распознать телефон.")
                 var digits = text.filter { it.isDigit() }
                 if (digits.length == 10) digits = "7$digits"
                 if (digits.length == 11 && digits.startsWith("8")) digits = "7" + digits.drop(1)
-                if (digits.length !in 10..15 || digits.startsWith("0")) return commit(draft, eventKey, message("Проверьте номер телефона и введите его заново."))
+                if (digits.length !in 10..15 || digits.startsWith("0")) throw RestartConversation("Не удалось распознать телефон.")
                 val next = draft.copy(phone = "+$digits", stage = "DATE", nonce = nonce())
                 commit(next, eventKey, prompt(next))
             }
@@ -84,30 +85,28 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 val date = runCatching { LocalDate.parse(text.trim(), dateFormat) }.getOrElse {
                     runCatching { LocalDate.parse(text.trim()) }.getOrNull()
                 }
-                if (date == null || date < LocalDate.now(clock)) return commit(draft, eventKey,
-                    message("Введите дату не раньше сегодняшнего дня в формате ДД.ММ.ГГГГ, например ${LocalDate.now(clock).format(dateFormat)}."))
+                if (date == null || date < LocalDate.now(clock)) throw RestartConversation("Дата должна быть не раньше сегодняшнего дня и иметь формат ДД.ММ.ГГГГ.")
                 createPayment(draft.copy(serviceDate = date.toString(), stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
             }
             "PAYMENT_CREATING" -> createPayment(draft, eventKey)
-            else -> commit(draft, eventKey, prompt(draft))
+            else -> throw RestartConversation("Для продолжения используйте кнопки бота.")
         }
     }
 
     @Synchronized fun location(chatId: Long, userId: Long, point: GeoPoint, eventKey: String): JsonObject? {
         replay(eventKey, chatId, userId)?.let { return it }
         val draft = store.current(chatId, userId) ?: return null
-        if (draft.stage !in setOf("ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM")) return commit(draft, eventKey, prompt(draft))
+        if (draft.stage !in setOf("ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM")) throw RestartConversation("На этом шаге местоположение не ожидается.")
         return resolveAddress(draft, eventKey, true) { normalizer?.reverse(point.latitude, point.longitude) }
     }
 
     private fun resolveAddress(draft: CheckoutDraft, key: String, fromLocation: Boolean, lookup: () -> FormattedAddress?): JsonObject {
-        val nextInput = draft.copy(stage = "ADDRESS", address = null, nonce = nonce())
         val address = try { lookup() } catch (_: IOException) {
-            return commit(nextInput, key, message("Не удалось проверить адрес. Попробуйте ещё раз позже или введите адрес вручную.", addressButtons(nextInput)))
+            throw RestartConversation("Не удалось проверить адрес.")
         }
         if (address?.latitude == null || address.longitude == null || !address.latitude.isFinite() || !address.longitude.isFinite() ||
             address.latitude !in -90.0..90.0 || address.longitude !in -180.0..180.0 || (address.coordinateQuality != null && address.coordinateQuality !in 0..1)) {
-            return commit(nextInput, key, message("Не удалось определить адрес дома в городе ${config.city}. Введите улицу и дом вручную или отправьте другое местоположение.", addressButtons(nextInput)))
+            throw RestartConversation("Не удалось определить адрес дома в городе ${config.city}.")
         }
         val next = draft.copy(stage = "ADDRESS_CONFIRM", address = address, nonce = nonce())
         val heading = if (fromLocation) "Ближайший адрес по местоположению. Проверьте дом внимательно:" else "Проверьте адрес:"
@@ -125,8 +124,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         if (draft.id != parts[2] || draft.nonce != parts[3]) return null
         return when {
             parts[1] == "repeat" && draft.stage == "REORDER_CONFIRM" -> {
-                if (config.services.none { it.id == draft.serviceId }) return commit(draft, eventKey,
-                    message("Эта услуга больше недоступна. Выберите другую услугу.", listOf(callback("Обычный выбор", draft, "menu"))))
+                if (config.services.none { it.id == draft.serviceId }) throw RestartConversation("Эта услуга больше недоступна.")
                 val next = draft.copy(stage = "EMAIL", nonce = nonce())
                 commit(next, eventKey, prompt(next))
             }
@@ -162,15 +160,23 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     }
 
     private fun createPayment(draft: CheckoutDraft, eventKey: String): JsonObject {
-        val gateway = payments ?: return commit(draft, eventKey, message("Оплата временно недоступна. Попробуйте позже.", listOf(callback("Повторить", draft, "pay"))))
+        val gateway = payments
+        if (gateway == null) {
+            if (draft.paymentId != null || draft.paymentCreatedAt != null) throw RestartConversation("Настройки оплаты изменились. Начните новый заказ.")
+            store.save(draft)
+            val payment = Payment("demo-${draft.id}", "succeeded", true, draft.price, "RUB", draft.id)
+            recordPaid(draft, payment)
+            val paid = requireNotNull(store.draft(draft.id))
+            return commit(paid, eventKey, message("<здесь будет ссылка на оплату>\n\nПодтверждение заказа придёт отдельным сообщением."))
+        }
         // YooKassa retains idempotency keys for 24 hours. Never blindly issue a new charge after expiry.
         if (draft.paymentCreatedAt != null && Duration.between(Instant.parse(draft.paymentCreatedAt), clock.instant()) >= Duration.ofHours(23)) {
-            return commit(draft, eventKey, message("Не удалось безопасно восстановить старую попытку оплаты. Свяжитесь с исполнителем; повторный платёж автоматически не создаётся."))
+            throw RestartConversation("Не удалось безопасно восстановить старую попытку оплаты. Свяжитесь с исполнителем.")
         }
         val pending = if (draft.paymentCreatedAt == null) draft.copy(paymentCreatedAt = clock.instant().toString()) else draft
         store.save(pending)
         val payment = try { gateway.create(pending) } catch (_: IOException) {
-            return commit(pending, eventKey, message("Не удалось получить ссылку на оплату. Повторите попытку — новый платёж повторно не создастся.", listOf(callback("Повторить получение ссылки", pending, "pay"))))
+            throw RestartConversation("Не удалось получить ссылку на оплату.")
         }
         require(payment.checkoutId == draft.id && payment.amount.toBigDecimal().compareTo(draft.price.toBigDecimal()) == 0 && payment.currency == "RUB") { "Payment details mismatch" }
         val next = pending.copy(paymentId = payment.id, paymentUrl = payment.confirmationUrl,
@@ -224,7 +230,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         "EMAIL" -> message("Адрес подтверждён: ${draft.address!!.formatted}\n\nВведите email для получения чека.")
         "PHONE" -> message("Введите номер телефона для связи, например +7 999 123-45-67.")
         "DATE" -> message("Когда нужна услуга? Введите дату в формате ДД.ММ.ГГГГ.")
-        "PAID" -> message("Оплата получена. Заказ «${draft.serviceName.take(500)}» на ${draft.serviceDate} взят в работу.", listOf(callback("Заказать еще раз", draft, "again")))
+        "PAID" -> message("${if (draft.paymentId?.startsWith("demo-") == true) "Заказ считается оплаченным (касса не настроена)." else "Оплата получена."} Заказ «${draft.serviceName.take(500)}» на ${draft.serviceDate} взят в работу.", listOf(callback("Заказать еще раз", draft, "again")))
         "CANCELED" -> message("Платёж отменён. Можно получить новую ссылку на оплату.", listOf(callback("Оплатить заново", draft, "pay"), callback("Выбрать другую услугу", draft, "menu")))
         "AWAITING_PAYMENT" -> message("Заказ: ${draft.serviceName.take(500)}\nАдрес: ${draft.address!!.formatted}\nДата: ${draft.serviceDate}\nК оплате: ${draft.price} ₽\n\nПосле оплаты придёт подтверждение.", buildList {
             draft.paymentUrl?.let { add(mapOf("type" to "link", "text" to "Оплатить ${draft.price} ₽", "url" to it)) }

@@ -41,7 +41,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             else -> return
         }
         if (handled.containsKey(key) || checkout?.delivered(key) == true) return
-        when (type) {
+        try { when (type) {
             "bot_started" -> {
                 val conversation = Conversation(update.requiredLong("chat_id"), update.requiredObject("user").requiredLong("user_id"))
                 checkout?.leave(conversation.chatId, conversation.userId)
@@ -50,11 +50,52 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             "bot_stopped" -> sessions.remove(Conversation(update.requiredLong("chat_id"), update.requiredObject("user").requiredLong("user_id")))
             "message_created" -> onMessage(update.requiredObject("message"), key)
             "message_callback" -> onCallback(update, key)
+        } } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: Exception) {
+            val conversation = conversationOf(update) ?: throw e
+            restart(conversation, key, update, e)
         }
         // Failed API calls remain retryable; MAX retries webhook delivery on non-200 responses.
         handled[key] = true
         checkout?.markDelivered(key)
         normalized.remove(key)
+    }
+
+    private fun conversationOf(update: JsonObject): Conversation? = runCatching {
+        when (update.requiredString("update_type")) {
+            "message_created" -> {
+                val message = update.requiredObject("message")
+                if (message.requiredObject("recipient").requiredString("chat_type") != "dialog") return@runCatching null
+                Conversation(message.requiredObject("recipient").requiredLong("chat_id"), message.requiredObject("sender").requiredLong("user_id"))
+            }
+            "message_callback" -> {
+                val recipient = update.requiredObject("message").requiredObject("recipient")
+                if (recipient.requiredString("chat_type") != "dialog") return@runCatching null
+                Conversation(recipient.requiredLong("chat_id"), update.requiredObject("callback").requiredObject("user").requiredLong("user_id"))
+            }
+            else -> Conversation(update.requiredLong("chat_id"), update.requiredObject("user").requiredLong("user_id"))
+        }
+    }.getOrNull()
+
+    private fun restart(conversation: Conversation, key: String, update: JsonObject, error: Exception) {
+        val next = Session(firstStep)
+        sessions[conversation] = next
+        normalized.remove(key)
+        val body = render(next)
+        val reason = if (error is RestartConversation) error.message else "Не удалось продолжить диалог."
+        body.addProperty("text", "$reason Возвращаемся к первому шагу.\n\n${body.get("text")?.asString.orEmpty()}".take(4000))
+        checkout?.store?.restart(conversation.chatId, conversation.userId, key, next.revision, body)
+        // If MAX is unavailable, the saved first-step response is delivered on webhook retry.
+        if (update.requiredString("update_type") == "message_callback") api.answerCallback(update.requiredObject("callback").requiredString("callback_id"), message = body)
+        else api.sendMessage(conversation.chatId, body)
+    }
+
+    private fun replay(conversation: Conversation, key: String): JsonObject? {
+        val body = checkout?.replay(key, conversation.chatId, conversation.userId) ?: return null
+        checkout.store.restartRevision(key, conversation.chatId, conversation.userId)?.let { sessions[conversation] = Session(firstStep, revision = it) }
+        return body
     }
 
     private fun onMessage(message: JsonObject, eventKey: String) {
@@ -66,26 +107,25 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
         val conversation = Conversation(recipient.requiredLong("chat_id"), sender.requiredLong("user_id"))
         val body = message.requiredObject("body")
         val text = body.get("text")?.takeUnless { it.isJsonNull }?.asString.orEmpty()
-        checkout?.replay(eventKey, conversation.chatId, conversation.userId)?.let { api.sendMessage(conversation.chatId, it); return }
+        replay(conversation, eventKey)?.let { api.sendMessage(conversation.chatId, it); return }
         val point = if (text.trim() == "/start") null else GeoPoint.fromBody(body)
         if (point != null) {
             checkout?.location(conversation.chatId, conversation.userId, point, eventKey)?.let { api.sendMessage(conversation.chatId, it); return }
             val current = sessions[conversation]
             if (current != null && current.serviceId == null && current.address?.confirmed != true) {
                 val index = steps.getValue(current.stepId).items.indexOfFirst { it.type == ChatItemType.Address }
-                if (index >= 0) onAddressInput(conversation, current, index, eventKey = eventKey, location = point)
+                if (index >= 0) { onAddressInput(conversation, current, index, eventKey = eventKey, location = point); return }
             }
-            return
+            throw RestartConversation("На этом шаге местоположение не ожидается.")
         }
-        if (text.isBlank()) return
+        if (text.isBlank()) throw RestartConversation("Не удалось распознать сообщение.")
         if (text.trim() == "/start") checkout?.leave(conversation.chatId, conversation.userId)
         else checkout?.text(conversation.chatId, conversation.userId, text.trim(), eventKey)?.let { api.sendMessage(conversation.chatId, it); return }
         val current = sessions[conversation]
         when {
             text.trim() == "/start" || current == null -> show(conversation, firstStep)
             else -> {
-                if (current.serviceId != null) return
-                if (current.address?.confirmed == true) return
+                if (current.serviceId != null || current.address?.confirmed == true) throw RestartConversation("Для продолжения используйте кнопки бота.")
                 val addressIndex = steps.getValue(current.stepId).items.indexOfFirst { it.type == ChatItemType.Address }
                 if (addressIndex >= 0 && text.isNotBlank()) {
                     onAddressInput(conversation, current, addressIndex, text.trim(), eventKey)
@@ -103,7 +143,9 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
                     val next = actionSession(current, action)
                     api.sendMessage(conversation.chatId, render(next))
                     sessions[conversation] = next
+                    return
                 }
+                throw RestartConversation("Не удалось понять ответ. Выберите действие кнопкой.")
             }
         }
     }
@@ -117,7 +159,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             return
         }
         val conversation = Conversation(message.requiredObject("recipient").requiredLong("chat_id"), callback.requiredObject("user").requiredLong("user_id"))
-        checkout?.replay(eventKey, conversation.chatId, conversation.userId)?.let { api.answerCallback(callbackId, message = it); return }
+        replay(conversation, eventKey)?.let { api.answerCallback(callbackId, message = it); return }
         val current = sessions[conversation]
         val parts = callback.get("payload")?.takeUnless { it.isJsonNull }?.asString?.split(':').orEmpty()
         if (checkout != null && parts.firstOrNull() == "order") {
@@ -134,7 +176,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
                 return
             }
             val response = checkout.callback(conversation.chatId, conversation.userId, payload, eventKey)
-            if (response == null) api.answerCallback(callbackId, notification = "Кнопка устарела. Отправьте /start, чтобы начать заново.")
+            if (response == null) throw RestartConversation("Кнопка устарела.")
             else api.answerCallback(callbackId, message = response)
             return
         }
@@ -179,8 +221,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             parts[3].toIntOrNull()?.let { steps.getValue(current.stepId).items.getOrNull(it) }
         } else null
         if (item == null || item.type != ChatItemType.Button) {
-            api.answerCallback(callbackId, notification = "Кнопка устарела. Отправьте /start, чтобы начать заново.")
-            return
+            throw RestartConversation("Кнопка устарела.")
         }
         if (item.nextStepId == null && item.serviceId == null) {
             api.answerCallback(callbackId, notification = item.content.take(100))
@@ -215,14 +256,13 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
                     else addressNormalizer.reverse(location.latitude, location.longitude)) }.result
             } catch (_: IOException) { error = "Не удалось проверить адрес. Попробуйте отправить его ещё раз позже."; null }
         }
-        val next = if (candidate == null) Session(current.stepId, confirmedAddresses = current.confirmedAddresses)
-            else Session(current.stepId, address = AddressState(candidate, index), confirmedAddresses = current.confirmedAddresses)
-        val body = render(next)
         if (candidate == null) {
             val explanation = error ?: if (location != null) "Не удалось определить адрес дома по местоположению. Введите адрес вручную или отправьте другую точку."
                 else "Не удалось распознать адрес. Укажите город, улицу и дом и введите адрес заново."
-            body.addProperty("text", (explanation + "\n\n" + body.get("text").asString).take(4000))
+            throw RestartConversation(explanation)
         }
+        val next = Session(current.stepId, address = AddressState(candidate, index), confirmedAddresses = current.confirmedAddresses)
+        val body = render(next)
         api.sendMessage(conversation.chatId, body)
         sessions[conversation] = next
     }

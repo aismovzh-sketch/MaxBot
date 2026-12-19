@@ -57,7 +57,7 @@ class CheckoutTest {
         val store = store(); val gateway = Gateway(); val api = Api(); var lookups = 0
         val checkout = CheckoutService(config, store, AddressNormalizer { lookups++; address }, gateway, api, clock)
         throughDate(checkout)
-        assertTrue(checkout.text(10, 20, "17.12.2026", "past")!!.get("text").asString.contains("не раньше"))
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "17.12.2026", "past") }
         val response = checkout.text(10, 20, "20.12.2026", "date")!!
         assertTrue(response.toString().contains("https://payment.example/pay"))
         assertTrue(store.orders(LocalDate.parse("2026-12-20")).isEmpty())
@@ -100,11 +100,14 @@ class CheckoutTest {
         assertNull(resumed.callback(10, 99, buttons(candidate), "foreign"))
         val emailPrompt = resumed.callback(10, 20, buttons(candidate), "confirm")!!
         assertTrue(emailPrompt.getAsJsonArray("attachments").none { it.asJsonObject.get("type").asString == "location" })
-        resumed.text(10, 20, "invalid email", "bad-email"); assertEquals("EMAIL", db.current(10, 20)!!.stage)
+        assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "invalid email", "bad-email") }
+        assertEquals("EMAIL", db.current(10, 20)!!.stage)
         resumed.text(10, 20, "client@example.ru", "email")
-        resumed.text(10, 20, "123", "bad-phone"); assertEquals("PHONE", db.current(10, 20)!!.stage)
+        assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "123", "bad-phone") }
+        assertEquals("PHONE", db.current(10, 20)!!.stage)
         resumed.text(10, 20, "+79991234567", "phone")
-        resumed.text(10, 20, "31.02.2027", "bad-date"); assertEquals("DATE", db.current(10, 20)!!.stage)
+        assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "31.02.2027", "bad-date") }
+        assertEquals("DATE", db.current(10, 20)!!.stage)
         assertEquals(address, db.current(10, 20)!!.address)
         resumed.markDelivered("addr"); assertTrue(OrderStore(path).delivered("addr"))
     }
@@ -113,7 +116,8 @@ class CheckoutTest {
         val db = store(); var candidate = address.copy(coordinateQuality = 2)
         val checkout = CheckoutService(config, db, AddressNormalizer { candidate }, Gateway(), null, clock)
         checkout.select(10, 20, config.services.first(), "select")
-        checkout.text(10, 20, "Москва", "vague"); assertEquals("ADDRESS", db.current(10, 20)!!.stage)
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "Москва", "vague") }
+        assertEquals("ADDRESS_CHOICE", db.current(10, 20)!!.stage)
         candidate = address
         val response = checkout.text(10, 20, "Тверская 10", "addr")!!
         checkout.callback(10, 20, buttons(response, 1), "retry")
@@ -124,10 +128,11 @@ class CheckoutTest {
     @Test fun `failed creation retries same persisted idempotency key and rejects mismatched paid amount`() {
         val db = store(); val gateway = Gateway(); val checkout = CheckoutService(config, db, AddressNormalizer { address }, gateway, null, clock)
         throughDate(checkout); gateway.fail = true
-        val failed = checkout.text(10, 20, "20.12.2026", "date")!!
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "20.12.2026", "date") }
+        val pending = db.current(10, 20)!!
         assertEquals("PAYMENT_CREATING", db.current(10, 20)!!.stage)
         gateway.fail = false
-        checkout.callback(10, 20, buttons(failed), "pay-retry")
+        checkout.callback(10, 20, "order:pay:${pending.id}:${pending.nonce}", "pay-retry")
         assertEquals(2, gateway.attempts.size); assertEquals(gateway.attempts[0], gateway.attempts[1])
         gateway.payment = gateway.payment.copy(status = "succeeded", paid = true, amount = "1.00")
         assertThrows(IllegalArgumentException::class.java) { checkout.paymentNotification(notification("payment-1")) }
@@ -175,6 +180,12 @@ class CheckoutTest {
         bot = MaxBot(config, api, checkout = checkout())
         bot.handle(message); bot.handle(message)
         assertEquals(1, calls)
+        assertTrue(api.sent.last().get("text").asString.contains("первому шагу"))
+        assertNull(OrderStore(path).current(10, 20))
+        bot.handle(click("select-new", buttons(api.sent.last())))
+        val fresh = message.deepCopy()
+        fresh.getAsJsonObject("message").getAsJsonObject("body").addProperty("mid", "fresh-location")
+        bot.handle(fresh)
         bot.handle(click("confirm", buttons(api.sent.last())))
         assertTrue(api.answers.last().get("text").asString.contains("email"))
         bot = MaxBot(config, api, checkout = checkout())
@@ -187,12 +198,12 @@ class CheckoutTest {
         val db = store(); val gateway = Gateway(); gateway.fail = true
         val checkout = CheckoutService(config, db, AddressNormalizer { address }, gateway, null, clock)
         throughDate(checkout)
-        checkout.text(10, 20, "20.12.2026", "date")
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "20.12.2026", "date") }
         val later = CheckoutService(config, db, AddressNormalizer { address }, gateway, null,
             Clock.offset(clock, java.time.Duration.ofHours(25)))
-        val response = later.text(10, 20, "Повторить", "later")!!
+        val error = assertThrows(RestartConversation::class.java) { later.text(10, 20, "Повторить", "later") }
         assertEquals(1, gateway.attempts.size)
-        assertTrue(response.get("text").asString.contains("Свяжитесь с исполнителем"))
+        assertTrue(error.message!!.contains("Свяжитесь с исполнителем"))
     }
 
     @Test fun `address choice offers native location request and manual input with stale button protection`() {
@@ -231,12 +242,12 @@ class CheckoutTest {
         reopened.callback(10, 20, buttons(candidate), "confirm")
         assertEquals("EMAIL", db.current(10, 20)!!.stage)
         assertEquals(address, db.current(10, 20)!!.address)
-        reopened.location(10, 20, GeoPoint(55.761, 37.611), "unexpected")
+        assertThrows(RestartConversation::class.java) { reopened.location(10, 20, GeoPoint(55.761, 37.611), "unexpected") }
         assertEquals(1, calls)
         assertEquals("EMAIL", db.current(10, 20)!!.stage)
     }
 
-    @Test fun `unmatched foreign city or unavailable location offers text input without progressing`() {
+    @Test fun `unmatched foreign city or unavailable location requests dialog reset`() {
         val db = store(); var candidate: FormattedAddress? = address.copy(city = "Казань"); var fail = false
         val lookup = object : AddressNormalizer {
             override fun normalize(address: String): FormattedAddress? = candidate
@@ -247,14 +258,14 @@ class CheckoutTest {
         }
         val checkout = CheckoutService(config, db, CityAddressNormalizer(lookup, "Москва"), Gateway(), null, clock)
         checkout.select(10, 20, config.services.first(), "select")
-        val foreign = checkout.location(10, 20, GeoPoint(55.7, 37.6), "foreign")!!
-        assertTrue(foreign.get("text").asString.contains("вручную")); assertNull(db.current(10, 20)!!.address)
+        assertThrows(RestartConversation::class.java) { checkout.location(10, 20, GeoPoint(55.7, 37.6), "foreign") }
+        assertNull(db.current(10, 20)!!.address)
         candidate = null
-        checkout.location(10, 20, GeoPoint(55.7, 37.6), "unmatched")
-        assertEquals("ADDRESS", db.current(10, 20)!!.stage)
+        assertThrows(RestartConversation::class.java) { checkout.location(10, 20, GeoPoint(55.7, 37.6), "unmatched") }
+        assertEquals("ADDRESS_CHOICE", db.current(10, 20)!!.stage)
         fail = true
-        val failure = checkout.location(10, 20, GeoPoint(55.7, 37.6), "failure")!!
-        assertTrue(failure.get("text").asString.contains("ещё раз")); assertFalse(failure.toString().contains("private"))
+        val failure = assertThrows(RestartConversation::class.java) { checkout.location(10, 20, GeoPoint(55.7, 37.6), "failure") }
+        assertFalse(failure.message!!.contains("private"))
         assertNull(db.current(10, 20)!!.address)
     }
 }

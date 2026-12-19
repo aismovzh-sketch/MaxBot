@@ -54,6 +54,12 @@ class OrderStore(path: Path) {
             s.execute("CREATE TABLE IF NOT EXISTS OrderNotifications (PaymentId TEXT PRIMARY KEY, ChatId INTEGER NOT NULL, Body TEXT NOT NULL, Delivered INTEGER NOT NULL DEFAULT 0)")
         } }
         migrateOrderIdentity()
+        transaction { db ->
+            val columns = db.createStatement().use { s -> s.executeQuery("PRAGMA table_info(CheckoutEvents)").use { rs -> buildSet {
+                while (rs.next()) add(rs.getString("name"))
+            } } }
+            if ("RestartRevision" !in columns) db.createStatement().use { it.execute("ALTER TABLE CheckoutEvents ADD COLUMN RestartRevision TEXT") }
+        }
     }
     private fun migrateOrderIdentity() = transaction { db ->
         val columns = db.createStatement().use { s -> s.executeQuery("PRAGMA table_info(Orders)").use { rs -> buildSet {
@@ -126,6 +132,21 @@ class OrderStore(path: Path) {
     }
     fun leave(chatId: Long, userId: Long) = transaction { db ->
         db.prepareStatement("DELETE FROM Conversations WHERE ChatId=? AND UserId=?").use { it.setLong(1, chatId); it.setLong(2, userId); it.executeUpdate() }
+    }
+    fun restart(chatId: Long, userId: Long, key: String, revision: String, response: JsonObject) = transaction { db ->
+        db.prepareStatement("DELETE FROM Conversations WHERE ChatId=? AND UserId=?").use {
+            it.setLong(1, chatId); it.setLong(2, userId); it.executeUpdate()
+        }
+        db.prepareStatement("""INSERT INTO CheckoutEvents(EventKey,ChatId,UserId,Response,RestartRevision) VALUES(?,?,?,?,?)
+            ON CONFLICT(EventKey) DO UPDATE SET Response=excluded.Response,Delivered=0,RestartRevision=excluded.RestartRevision""").use {
+            it.setString(1, key); it.setLong(2, chatId); it.setLong(3, userId); it.setString(4, response.toString()); it.setString(5, revision); it.executeUpdate()
+        }
+    }
+    fun restartRevision(key: String, chatId: Long, userId: Long): String? = connection().use { db ->
+        db.prepareStatement("SELECT RestartRevision FROM CheckoutEvents WHERE EventKey=? AND ChatId=? AND UserId=?").use {
+            it.setString(1, key); it.setLong(2, chatId); it.setLong(3, userId)
+            it.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+        }
     }
     fun response(key: String, chatId: Long, userId: Long): JsonObject? = connection().use { db ->
         db.prepareStatement("SELECT Response FROM CheckoutEvents WHERE EventKey=? AND ChatId=? AND UserId=?").use { q ->
