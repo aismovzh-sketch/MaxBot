@@ -37,6 +37,8 @@
         <section class="panel bot-settings" id="dadata-settings" aria-labelledby="dadata-title">
             <div class="bot-settings-heading"><h2 id="dadata-title">Проверка адресов</h2><p>Стандартизация DaData</p></div>
             <div class="token-setting">
+                <label class="dadata-enabled-setting"><input id="dadata-enabled" type="checkbox" checked disabled><span>Использовать DaData для ввода адреса</span></label>
+                <p>Если выключить, бот предложит только отправить местоположение. Ввод адреса текстом и запросы к DaData будут отключены после сохранения.</p>
                 <label class="field" for="dadata-api-key"><span>API-ключ DaData</span></label>
                 <div class="token-input-row">
                     <input id="dadata-api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="API-ключ из личного кабинета DaData" disabled>

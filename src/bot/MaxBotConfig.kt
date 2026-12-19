@@ -21,7 +21,8 @@ data class MaxBotConfig(
     @SerializedName("YooKassaSecretKey") val yooKassaSecretKey: String? = null,
     @SerializedName("YooKassaReturnUrl") val yooKassaReturnUrl: String? = null,
     @SerializedName("YooKassaVatCode") val yooKassaVatCode: Int = 1,
-    @SerializedName("YooKassaTaxSystemCode") val yooKassaTaxSystemCode: Int? = null
+    @SerializedName("YooKassaTaxSystemCode") val yooKassaTaxSystemCode: Int? = null,
+    @SerializedName("DadataEnabled") val dadataEnabled: Boolean = true
 ) {
     fun effectiveToken(environmentToken: String?): String? =
         botToken?.takeIf { it.isNotBlank() } ?: environmentToken?.takeIf { it.isNotBlank() }
@@ -58,7 +59,7 @@ object MaxBotConfigLoader {
     fun parse(json: String): MaxBotConfig {
         // Explicit parsing prevents Gson from bypassing Kotlin's non-null constructor contracts.
         val root = gson.fromJson(json, JsonElement::class.java).obj("config")
-        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey", "City", "YooKassaShopId", "YooKassaSecretKey", "YooKassaReturnUrl", "YooKassaVatCode", "YooKassaTaxSystemCode")
+        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey", "DadataEnabled", "City", "YooKassaShopId", "YooKassaSecretKey", "YooKassaReturnUrl", "YooKassaVatCode", "YooKassaTaxSystemCode")
         val services = if (!root.has("Services")) emptyList() else root.array("Services").mapIndexed { index, element ->
             val service = element.obj("Services[$index]")
             service.only("Id", "Name", "Price")
@@ -79,7 +80,8 @@ object MaxBotConfigLoader {
         return MaxBotConfig(steps, root.optionalString("BotToken"), services,
             root.optionalString("DadataApiKey"), root.optionalString("DadataSecretKey"), root.optionalString("City") ?: "",
             root.optionalString("YooKassaShopId"), root.optionalString("YooKassaSecretKey"), root.optionalString("YooKassaReturnUrl"),
-            root.optionalInt("YooKassaVatCode") ?: 1, root.optionalInt("YooKassaTaxSystemCode")).also(::validate)
+            root.optionalInt("YooKassaVatCode") ?: 1, root.optionalInt("YooKassaTaxSystemCode"),
+            if (root.has("DadataEnabled")) root.boolean("DadataEnabled") else true).also(::validate)
     }
 
     fun validate(config: MaxBotConfig) {
@@ -144,6 +146,12 @@ object MaxBotConfigLoader {
             }
         }
     }
+}
+
+private fun JsonObject.boolean(name: String): Boolean {
+    val value = get(name)
+    require(value != null && value.isJsonPrimitive && value.asJsonPrimitive.isBoolean) { "$name must be a boolean" }
+    return value.asBoolean
 }
 
 private fun JsonElement?.obj(label: String): JsonObject {

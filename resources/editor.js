@@ -37,6 +37,7 @@ function notice(text, kind = '') {
 
 function setBusy(busy) {
     state.busy = busy;
+    $('dadata-enabled').disabled = busy || !state.config;
     $('bot-token').disabled = busy || !state.config;
     $('toggle-token').disabled = busy || !state.config;
     for (const id of ['dadata-api-key', 'dadata-secret-key', 'toggle-dadata-api-key', 'toggle-dadata-secret-key']) $(id).disabled = busy || !state.config;
@@ -58,6 +59,7 @@ function updateSaveState() {
 }
 
 function steps() { return state.config?.Steps || []; }
+function dadataEnabled() { return state.config?.DadataEnabled !== false; }
 function services() { return state.config?.Services || []; }
 function hasValue(value) { return value !== undefined && value !== null; }
 function actionMode(item) { return actionModes.get(item) || (hasValue(item.ServiceId) ? 'service' : hasValue(item.NextStepId) ? 'step' : 'none'); }
@@ -340,9 +342,9 @@ function renderPreview() {
     }
     const service = services().find(candidate => candidate.Id === state.previewService);
     if (service) {
-        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\nВведите адрес вручную или укажите местоположение.\n\nВ боте далее: подтверждение адреса → email → телефон → дата → ссылка на оплату.`),
+        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\n${dadataEnabled() ? 'Введите адрес вручную или укажите местоположение.' : 'Укажите местоположение с помощью кнопки ниже.'}\n\nВ боте далее: подтверждение адреса → email → телефон → дата → ссылка на оплату.`),
             node('div', { class: 'preview-buttons' },
-                button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button'),
+                dadataEnabled() ? button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button') : null,
                 button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот покажет отправленную точку для подтверждения и сохранит её координаты без обращения к DaData.'), 'preview-button'),
                 button('Заказать еще раз', () => {
                 state.previewService = null;
@@ -356,12 +358,12 @@ function renderPreview() {
         return;
     }
     if (!step) return;
-    const texts = step.Items.filter(item => item.Type === 'Text' || item.Type === 'Address').map(item => item.Content).filter(Boolean);
+    const texts = step.Items.filter(item => item.Type === 'Text' || item.Type === 'Address').map(item => item.Type === 'Address' && !dadataEnabled() ? 'Укажите местоположение с помощью кнопки ниже.' : item.Content).filter(Boolean);
     if (texts.length) container.append(node('div', { class: 'message-bubble' }, texts.join('\n\n'), node('span', { class: 'message-time' }, '12:00')));
     const rows = step.Items.filter(item => item.Type === 'Button' || item.Type === 'Link');
     const buttons = node('div', { class: 'preview-buttons' });
     if (step.Items.some(item => item.Type === 'Address')) buttons.append(
-        button('Ввести адрес', () => $('preview-text').focus(), 'preview-button'),
+        ...(dadataEnabled() ? [button('Ввести адрес', () => $('preview-text').focus(), 'preview-button')] : []),
         button('Указать место', () => previewNotice('В MAX откроется штатный запрос геолокации. Здесь можно проверить адрес, введя его текстом.'), 'preview-button'));
     rows.forEach(item => buttons.append(button(`${item.Content || 'Новая кнопка'}${item.Type === 'Link' ? ' ↗' : ''}`, () => {
         if (item.Type === 'Link') {
@@ -373,11 +375,11 @@ function renderPreview() {
     container.append(buttons);
     if (!texts.length && !rows.length) container.append(node('div', { class: 'preview-empty' }, 'Добавьте текст или кнопку, чтобы увидеть сообщение бота.'));
     const isAddress = step.Items.some(item => item.Type === 'Address');
-    const acceptsText = isAddress || step.Items.some(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
+    const acceptsText = (isAddress && dadataEnabled()) || step.Items.some(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
     $('preview-text').disabled = !acceptsText || state.previewAddressBusy;
     $('preview-send').disabled = !acceptsText || state.previewAddressBusy;
-    $('preview-text').placeholder = state.previewAddressBusy ? 'Проверяем адрес…' : isAddress ? 'Введите адрес для проверки…' : acceptsText ? 'Введите ответ для проверки…' : 'На этом шаге бот не ждёт текст';
-    $('preview-caption').textContent = isAddress ? 'Проверка использует платный API DaData · Без отправки в MAX' : `Шаг ${steps().indexOf(step) + 1} из ${steps().length} · Демонстрация без отправки в MAX`;
+    $('preview-text').placeholder = state.previewAddressBusy ? 'Проверяем адрес…' : isAddress && !dadataEnabled() ? 'Только отправка местоположения в MAX' : isAddress ? 'Введите адрес для проверки…' : acceptsText ? 'Введите ответ для проверки…' : 'На этом шаге бот не ждёт текст';
+    $('preview-caption').textContent = isAddress ? (dadataEnabled() ? 'Проверка использует платный API DaData · Без отправки в MAX' : 'Только геолокация · DaData отключена') : `Шаг ${steps().indexOf(step) + 1} из ${steps().length} · Демонстрация без отправки в MAX`;
 }
 
 function applyPreviewAction(action) {
@@ -390,6 +392,7 @@ function applyPreviewAction(action) {
 }
 
 async function checkPreviewAddress(step, input) {
+    if (!dadataEnabled()) { previewNotice('DaData отключена. Доступна только отправка местоположения в MAX.'); return; }
     if (!state.config.DadataApiKey || !state.config.DadataSecretKey) {
         previewNotice('Заполните API-ключ и секретный ключ DaData в настройках.');
         return;
@@ -495,6 +498,7 @@ async function fetchConfig() {
 
 function acceptConfig(data) {
     state.config = data.config;
+    $('dadata-enabled').checked = dadataEnabled();
     for (const [fieldId, key] of extraSettings) $(fieldId).value = state.config[key] || '';
     $('yookassa-vat-code').value = String(state.config.YooKassaVatCode || 1);
     $('yookassa-tax-system').value = state.config.YooKassaTaxSystemCode == null ? '' : String(state.config.YooKassaTaxSystemCode);
@@ -633,6 +637,15 @@ $('yookassa-tax-system').addEventListener('change', event => { state.config.YooK
 $('toggle-yookassa-secret-key').addEventListener('click', () => {
     const show = $('yookassa-secret-key').type === 'password'; $('yookassa-secret-key').type = show ? 'text' : 'password';
     $('toggle-yookassa-secret-key').textContent = show ? 'Скрыть' : 'Показать'; $('toggle-yookassa-secret-key').setAttribute('aria-pressed', String(show));
+});
+$('dadata-enabled').addEventListener('change', event => {
+    state.config.DadataEnabled = event.target.checked;
+    state.dirty = true;
+    previewRequestVersion++;
+    state.previewAddress = null;
+    state.previewAddressBusy = false;
+    renderPreview();
+    updateSaveState();
 });
 $('add-service').addEventListener('click', addService);
 $('save').addEventListener('click', save);

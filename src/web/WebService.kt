@@ -143,6 +143,7 @@ class WebService(
                         requireEditorAccess(exchange)
                         if (exchange.requestMethod != "POST") { methodNotAllowed(exchange, "POST"); return }
                         checkWriteHeaders(exchange)
+                        if (!snapshot.config.dadataEnabled) throw ApiError(409, "Использование DaData отключено. Чтобы проверять текстовые адреса, включите DaData и сохраните настройки.")
                         val bytes = exchange.requestBody.readNBytes(8193)
                         if (bytes.size > 8192) throw ApiError(413, "Слишком большой запрос проверки адреса.")
                         val input = gson.fromJson(bytes.toString(Charsets.UTF_8), JsonObject::class.java)

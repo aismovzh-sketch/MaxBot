@@ -63,6 +63,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         val draft = store.current(chatId, userId) ?: return null
         return when (draft.stage) {
             "ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM" -> {
+                if (!config.dadataEnabled) throw RestartConversation("Ввод адреса текстом отключён. Укажите местоположение кнопкой бота.")
                 if (text.isBlank() || text.length > 300) throw RestartConversation("Адрес должен содержать от 1 до 300 символов.")
                 if (normalizer == null) throw RestartConversation("Для проверки текстового адреса укажите ключи DaData. Можно использовать местоположение.")
                 resolveAddress(draft, eventKey) { normalizer.normalize(text) }
@@ -117,7 +118,10 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             callback("Подтвердить", next, "confirm"), callback("Ввести заново", next, "address"))).withAddressLocation(address))
     }
 
-    private fun addressButtons(draft: CheckoutDraft): List<Map<String, Any>> = listOf(callback("Ввести адрес", draft, "manual"), requestLocationButton())
+    private fun addressButtons(draft: CheckoutDraft): List<Map<String, Any>> = buildList {
+        if (config.dadataEnabled) add(callback("Ввести адрес", draft, "manual"))
+        add(requestLocationButton())
+    }
 
     @Synchronized fun callback(chatId: Long, userId: Long, payload: String, eventKey: String): JsonObject? {
         replay(eventKey, chatId, userId)?.let { return it }
@@ -131,7 +135,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 val next = draft.copy(stage = "EMAIL", nonce = nonce())
                 commit(next, eventKey, prompt(next))
             }
-            parts[1] == "manual" && draft.stage in setOf("ADDRESS_CHOICE", "ADDRESS") -> {
+            parts[1] == "manual" && config.dadataEnabled && draft.stage in setOf("ADDRESS_CHOICE", "ADDRESS") -> {
                 val next = draft.copy(stage = "ADDRESS", address = null, nonce = nonce())
                 commit(next, eventKey, prompt(next))
             }
@@ -228,8 +232,12 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     private fun prompt(draft: CheckoutDraft): JsonObject = when (draft.stage) {
         "REORDER_CONFIRM" -> message("Повторить последнюю услугу на тот же адрес?\n\nУслуга: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\nАдрес: ${draft.address!!.formatted}\n\n${if (draft.address.needsReview || (draft.address.coordinateQuality ?: 0) > 0) addressConfirmationHeading(draft.address) + "\n\n" else ""}После подтверждения укажите контакты и новую дату.",
             listOf(callback("Да, заказать снова", draft, "repeat"), callback("Обычный выбор", draft, "menu"))).withAddressLocation(draft.address)
-        "ADDRESS_CHOICE" -> message("Вы выбрали: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\n\nВведите адрес вручную или укажите местоположение. Как вам удобнее?", addressButtons(draft))
-        "ADDRESS" -> message(if (config.city.isBlank()) "Введите адрес: город, улицу и дом." else "Введите адрес: улицу и дом. Город ${config.city.trim()} добавится автоматически, если вы его не указали.", listOf(requestLocationButton()))
+        "ADDRESS_CHOICE" -> message("Вы выбрали: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\n\n${if (config.dadataEnabled) "Введите адрес вручную или укажите местоположение. Как вам удобнее?" else "Укажите местоположение с помощью кнопки ниже."}", addressButtons(draft))
+        "ADDRESS" -> message(when {
+            !config.dadataEnabled -> "Укажите местоположение с помощью кнопки ниже."
+            config.city.isBlank() -> "Введите адрес: город, улицу и дом."
+            else -> "Введите адрес: улицу и дом. Город ${config.city.trim()} добавится автоматически, если вы его не указали."
+        }, listOf(requestLocationButton()))
         "EMAIL" -> message("Адрес подтверждён: ${draft.address!!.formatted}\n\nВведите email для получения чека.")
         "PHONE" -> message("Введите номер телефона для связи, например +7 999 123-45-67.")
         "DATE" -> message("Когда нужна услуга? Введите дату в формате ДД.ММ.ГГГГ.")

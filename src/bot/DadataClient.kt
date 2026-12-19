@@ -62,6 +62,7 @@ class DadataClient(
         private val sharedClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
         private var lastRequestNanos = 0L
         fun fromConfig(config: MaxBotConfig): AddressNormalizer? {
+            if (!config.dadataEnabled) return null
             val key = config.dadataApiKey?.takeIf { it.isNotBlank() } ?: return null
             val secret = config.dadataSecretKey?.takeIf { it.isNotBlank() } ?: return null
             return CityAddressNormalizer(DadataClient(key, secret), config.city)

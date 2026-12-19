@@ -6,6 +6,17 @@ import java.nio.file.Path
 import java.math.BigDecimal
 
 class MaxBotConfigTest {
+    @Test fun `dadata switch defaults to enabled and roundtrips as a strict boolean`() {
+        val legacy = """{"Steps":[{"Id":1,"Items":[{"Type":"Text","Content":"Привет"}]}]}"""
+        val config = MaxBotConfigLoader.parse(legacy)
+        assertTrue(config.dadataEnabled)
+        val disabled = config.copy(dadataEnabled = false)
+        assertEquals(disabled, MaxBotConfigLoader.parse(MaxBotConfigLoader.serialize(disabled)))
+        for (invalid in listOf("null", "0", "\"false\"")) {
+            assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.parse(legacy.replaceFirst("{", "{\"DadataEnabled\":$invalid,")) }
+        }
+        assertNull(DadataClient.fromConfig(disabled.copy(dadataApiKey = "test-key", dadataSecretKey = "test-secret")))
+    }
     @Test fun `address steps reserve keyboard rows for manual and native location choices`() {
         val items = listOf(ChatItem(ChatItemType.Address, "Введите адрес")) + List(28) { ChatItem(ChatItemType.Button, "Кнопка") }
         MaxBotConfigLoader.validate(MaxBotConfig(listOf(BotStepConfig(1, items))))

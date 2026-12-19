@@ -20,6 +20,29 @@ class AddressInputModesTest {
         checkout.text(10, 20, LocalDate.now().plusDays(2).toString(), "date")
     }
 
+    @Test fun `disabled dadata offers only location rejects text and old manual buttons but completes booking`() {
+        val forbidden = object : AddressNormalizer {
+            override fun normalize(address: String): FormattedAddress? = throw AssertionError("DaData disabled")
+            override fun reverse(latitude: Double, longitude: Double): FormattedAddress? = throw AssertionError("DaData disabled")
+        }
+        val db = store()
+        val before = CheckoutService(config, db, forbidden, null, null)
+        val oldChoice = before.select(10, 20, config.services.first(), "old-select")
+        val checkout = CheckoutService(config.copy(dadataEnabled = false), db, forbidden, null, null)
+        assertNull(checkout.callback(10, 20, button(oldChoice), "old-manual"))
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "Ишим, Лермонтова 39", "address") }
+        val choice = checkout.select(10, 20, config.services.first(), "new-select")
+        val rows = choice.getAsJsonArray("attachments")[0].asJsonObject.getAsJsonObject("payload").getAsJsonArray("buttons")
+        assertEquals(1, rows.size())
+        assertEquals("request_geo_location", rows[0].asJsonArray[0].asJsonObject.get("type").asString)
+        assertFalse(choice.get("text").asString.contains("Введите адрес"))
+        val point = GeoPoint(56.123, 69.456)
+        val candidate = checkout.location(10, 20, point, "geo")!!
+        complete(checkout, candidate)
+        val order = db.orders(LocalDate.now().plusDays(2)).single()
+        assertEquals(point.latitude, order.AddressLatitude, 0.0); assertEquals(point.longitude, order.AddressLongitude, 0.0)
+    }
+
     @Test fun `approximate Ishim address can be confirmed and ordered without default city`() {
         val address = FormattedAddress("Тюменская обл, г Ишим, ул Лермонтова, д 39", latitude = 56.1137662, longitude = 69.4664003,
             city = "Ишим", coordinateQuality = 2, needsReview = true)

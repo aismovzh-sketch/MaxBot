@@ -22,6 +22,29 @@ import java.nio.file.Files
 class AddressPreviewTest {
     private val sid = "address-preview-sid-0123456789-abcdefghijk"
 
+    @Test fun `disabled dadata rejects preview requests without constructing a provider`() {
+        val directory = Files.createTempDirectory("disabled-dadata-preview-")
+        val path = directory.resolve("bot.json")
+        val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Address, "Адрес")))), dadataEnabled = false)
+        Files.writeString(path, MaxBotConfigLoader.serialize(config))
+        var calls = 0
+        val service = WebService(path, editorSid = sid, port = 0, addressNormalizerFactory = { _, _ ->
+            calls++; throw AssertionError("Provider must not be constructed")
+        })
+        val client = HttpClient.newHttpClient()
+        try {
+            service.start()
+            val base = "http://127.0.0.1:${service.boundPort}"
+            val before = client.send(HttpRequest.newBuilder(URI("$base/api/config")).header("X-Editor-Sid", sid).GET().build(), HttpResponse.BodyHandlers.ofString())
+            val settings = JsonParser.parseString(before.body()).asJsonObject
+            val result = client.send(HttpRequest.newBuilder(URI("$base/api/address/normalize"))
+                .header("Content-Type", "application/json").header("X-Editor-Sid", sid).header("X-CSRF-Token", settings.get("csrfToken").asString)
+                .POST(HttpRequest.BodyPublishers.ofString("""{"Address":"Ишим, Лермонтова 39","DadataApiKey":"test-key","DadataSecretKey":"test-secret","DadataEnabled":true}""")).build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(409, result.statusCode()); assertEquals(0, calls)
+            assertFalse(settings.getAsJsonObject("config").get("DadataEnabled").asBoolean)
+        } finally { service.close(); Files.deleteIfExists(path); Files.deleteIfExists(directory) }
+    }
+
     @Test fun `preview uses unsaved dadata keys server side and requires sid and csrf`() {
         val directory = Files.createTempDirectory("address-preview-test-")
         val path = directory.resolve("bot.json")
@@ -85,7 +108,7 @@ class AddressPreviewTest {
             val before = get()
             val updated = config.copy(dadataApiKey = "test-api-key", dadataSecretKey = "test-secret-key", city = "Москва",
                 yooKassaShopId = "test-shop", yooKassaSecretKey = "test-secret", yooKassaReturnUrl = "https://example.ru/payment/return",
-                yooKassaVatCode = 11, yooKassaTaxSystemCode = 2)
+                yooKassaVatCode = 11, yooKassaTaxSystemCode = 2, dadataEnabled = false)
             val result = client.send(HttpRequest.newBuilder(uri).header("X-Editor-Sid", sid).header("X-CSRF-Token", before.get("csrfToken").asString)
                 .header("If-Match", before.get("version").asString).header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString(MaxBotConfigLoader.serialize(updated))).build(), HttpResponse.BodyHandlers.ofString())
@@ -100,6 +123,7 @@ class AddressPreviewTest {
             assertNotNull(after)
             assertEquals("test-api-key", after!!.getAsJsonObject("config").get("DadataApiKey").asString)
             assertEquals("test-secret-key", after.getAsJsonObject("config").get("DadataSecretKey").asString)
+            assertFalse(after.getAsJsonObject("config").get("DadataEnabled").asBoolean)
             assertEquals(updated, MaxBotConfigLoader.load(path))
         } finally { service.close(); Files.deleteIfExists(path); Files.deleteIfExists(directory) }
     }

@@ -13,6 +13,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
     private val steps = config.steps.associateBy { it.id }
     private val services = config.services.associateBy { it.id }
     private val firstStep = config.steps.first().id
+    private val dadataEnabled = config.dadataEnabled
     private data class Conversation(val chatId: Long, val userId: Long)
     private data class AddressState(val candidate: FormattedAddress, val itemIndex: Int, val confirmed: Boolean = false)
     private data class Session(val stepId: Int, val revision: String = UUID.randomUUID().toString(), val serviceId: Int? = null,
@@ -180,7 +181,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             else api.answerCallback(callbackId, message = response)
             return
         }
-        if (current != null && current.serviceId == null && current.address == null && parts == listOf("address", "manual", current.revision) &&
+        if (dadataEnabled && current != null && current.serviceId == null && current.address == null && parts == listOf("address", "manual", current.revision) &&
             steps.getValue(current.stepId).items.any { it.type == ChatItemType.Address }) {
             val next = current.copy(addressManual = true, revision = UUID.randomUUID().toString())
             api.answerCallback(callbackId, message = render(next)); sessions[conversation] = next
@@ -246,6 +247,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
         sessions[Conversation(chatId, userId)]?.confirmedAddresses?.get(stepId)
 
     private fun onAddressInput(conversation: Conversation, current: Session, index: Int, input: String? = null, eventKey: String, location: GeoPoint? = null) {
+        if (location == null && !dadataEnabled) throw RestartConversation("Ввод адреса текстом отключён. Укажите местоположение кнопкой бота.")
         var error: String? = null
         val candidate = when {
             location != null -> location.asAddress()
@@ -289,7 +291,9 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             )))
         }
         val step = steps.getValue(session.stepId)
-        val text = step.items.filter { it.type == ChatItemType.Text || it.type == ChatItemType.Address }.joinToString("\n\n") { it.content }
+        val text = step.items.filter { it.type == ChatItemType.Text || it.type == ChatItemType.Address }.joinToString("\n\n") {
+            if (it.type == ChatItemType.Address && !dadataEnabled) "Укажите местоположение с помощью кнопки ниже." else it.content
+        }
         val rows = step.items.mapIndexedNotNull { index, item ->
             when (item.type) {
                 ChatItemType.Text, ChatItemType.Address -> null
@@ -299,7 +303,7 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             }
         }
         val addressRows = if (step.items.any { it.type == ChatItemType.Address }) buildList {
-            if (!session.addressManual) add(listOf(mapOf("type" to "callback", "text" to "Ввести адрес", "payload" to "address:manual:${session.revision}")))
+            if (dadataEnabled && !session.addressManual) add(listOf(mapOf("type" to "callback", "text" to "Ввести адрес", "payload" to "address:manual:${session.revision}")))
             add(listOf(requestLocationButton()))
         } else emptyList()
         return message(text, addressRows + rows)

@@ -25,6 +25,23 @@ class MaxBotAddressTest {
         BotStepConfig(20, listOf(ChatItem(ChatItemType.Text, "Следующий шаг")))
     ), services = listOf(Service(0, "Доставка", BigDecimal("100.50"))))
 
+    @Test fun `disabled dadata hides manual input and refuses typed address in standalone address step`() {
+        val bot = MaxBot(config().copy(dadataEnabled = false), api, normalizer)
+        bot.handle(start())
+        val choice = api.messages.last().second
+        assertEquals(1, buttons(choice).size())
+        assertEquals("request_geo_location", buttons(choice)[0].asJsonArray[0].asJsonObject.get("type").asString)
+        assertFalse(choice.get("text").asString.contains("Введите адрес"))
+        bot.handle(input("typed", "Ишим, Лермонтова 39"))
+        assertEquals(0, normalizer.calls)
+        assertTrue(api.messages.last().second.get("text").asString.contains("Ввод адреса текстом отключён"))
+        bot.handle(location("point", 56.123, 69.456))
+        bot.handle(click("confirm", payload(api.messages.last().second)))
+        assertEquals("Следующий шаг", api.answers.last().first!!.get("text").asString)
+        assertTrue(bot.confirmedAddress(10, 20, 10)!!.fromLocation)
+        assertEquals(0, normalizer.calls)
+    }
+
     @Test fun `location without text is accepted without looking up an address`() {
         var calls = 0
         val geoNormalizer = object : AddressNormalizer {
