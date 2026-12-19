@@ -1,0 +1,191 @@
+package orders
+
+import bot.FormattedAddress
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.ResultSet
+import java.sql.Types
+import java.time.Instant
+import java.time.LocalDate
+import java.util.UUID
+
+data class CheckoutDraft(
+    val id: String = UUID.randomUUID().toString(), val chatId: Long, val userId: Long,
+    val serviceName: String, val price: String, val stage: String = "ADDRESS_CHOICE",
+    val nonce: String = UUID.randomUUID().toString(), val address: FormattedAddress? = null,
+    val email: String = "", val phone: String = "", val serviceDate: String = "",
+    val paymentId: String? = null, val paymentUrl: String? = null,
+    val paymentAttempt: String = UUID.randomUUID().toString(), val paymentCreatedAt: String? = null,
+    val createdAt: String = Instant.now().toString(), val serviceId: Int? = null
+)
+
+data class OrderRecord(val Id: Long, val ServiceName: String, val Price: String, val Phone: String,
+    val ServiceDate: String, val CreateDateTime: String, val Address: String,
+    val AddressLatitude: Double, val AddressLongitude: Double, val Email: String, val PaymentId: String,
+    val UserId: Long? = null, val ChatId: Long? = null, val ServiceId: Int? = null)
+
+data class PendingNotification(val paymentId: String, val chatId: Long, val body: JsonObject)
+
+/** Durable drafts, paid orders and outgoing messages share the same SQLite transaction. */
+class OrderStore(path: Path) {
+    private val url: String
+    private val gson = Gson()
+    init {
+        val absolute = path.toAbsolutePath().normalize()
+        Files.createDirectories(absolute.parent)
+        Class.forName("org.sqlite.JDBC")
+        url = "jdbc:sqlite:$absolute"
+        connection().use { db -> db.createStatement().use { s ->
+            s.execute("PRAGMA journal_mode=WAL")
+            s.execute("""CREATE TABLE IF NOT EXISTS CheckoutDrafts (Id TEXT PRIMARY KEY, ChatId INTEGER NOT NULL,
+                UserId INTEGER NOT NULL, Status TEXT NOT NULL, PaymentId TEXT, Json TEXT NOT NULL)""")
+            s.execute("CREATE UNIQUE INDEX IF NOT EXISTS IX_Drafts_Payment ON CheckoutDrafts(PaymentId) WHERE PaymentId IS NOT NULL")
+            s.execute("CREATE TABLE IF NOT EXISTS Conversations (ChatId INTEGER, UserId INTEGER, DraftId TEXT NOT NULL, PRIMARY KEY(ChatId,UserId))")
+            s.execute("CREATE TABLE IF NOT EXISTS CheckoutEvents (EventKey TEXT PRIMARY KEY, ChatId INTEGER NOT NULL, UserId INTEGER NOT NULL, Response TEXT NOT NULL, Delivered INTEGER NOT NULL DEFAULT 0)")
+            s.execute("""CREATE TABLE IF NOT EXISTS Orders (Id INTEGER PRIMARY KEY AUTOINCREMENT, ServiceName TEXT NOT NULL,
+                Price TEXT NOT NULL, Phone TEXT NOT NULL, ServiceDate TEXT NOT NULL, CreateDateTime TEXT NOT NULL,
+                Address TEXT NOT NULL, AddressLatitude REAL NOT NULL, AddressLongitude REAL NOT NULL,
+                Email TEXT NOT NULL, PaymentId TEXT NOT NULL UNIQUE, CheckoutId TEXT NOT NULL UNIQUE)""")
+            s.execute("CREATE INDEX IF NOT EXISTS IX_Orders_ServiceDate ON Orders(ServiceDate)")
+            s.execute("CREATE TABLE IF NOT EXISTS OrderNotifications (PaymentId TEXT PRIMARY KEY, ChatId INTEGER NOT NULL, Body TEXT NOT NULL, Delivered INTEGER NOT NULL DEFAULT 0)")
+        } }
+        migrateOrderIdentity()
+    }
+    private fun migrateOrderIdentity() = transaction { db ->
+        val columns = db.createStatement().use { s -> s.executeQuery("PRAGMA table_info(Orders)").use { rs -> buildSet {
+            while (rs.next()) add(rs.getString("name"))
+        } } }
+        db.createStatement().use { s ->
+            for (name in listOf("UserId", "ChatId", "ServiceId")) {
+                if (name !in columns) s.execute("ALTER TABLE Orders ADD COLUMN $name INTEGER")
+            }
+            s.execute("CREATE INDEX IF NOT EXISTS IX_Orders_CustomerLatest ON Orders(UserId,ChatId,CreateDateTime DESC,Id DESC)")
+        }
+        // Historical identities can be restored from their own draft; never guess a service by its name.
+        db.createStatement().use { s -> s.executeQuery("""SELECT o.Id,d.Json FROM Orders o JOIN CheckoutDrafts d ON d.Id=o.CheckoutId
+            WHERE o.UserId IS NULL OR o.ChatId IS NULL OR o.ServiceId IS NULL""").use { rs ->
+            val recovered = buildList {
+                while (rs.next()) {
+                    val json = runCatching { gson.fromJson(rs.getString("Json"), JsonObject::class.java) }.getOrNull() ?: continue
+                    fun number(name: String) = json.get(name)?.takeUnless { it.isJsonNull }?.asString?.toLongOrNull()
+                    add(listOf(rs.getLong("Id"), number("userId"), number("chatId"), number("serviceId")))
+                }
+            }
+            db.prepareStatement("UPDATE Orders SET UserId=COALESCE(UserId,?),ChatId=COALESCE(ChatId,?),ServiceId=COALESCE(ServiceId,?) WHERE Id=?").use { q ->
+                for (row in recovered) {
+                    for (i in 1..3) { val value = row[i]; if (value == null) q.setNull(i, Types.INTEGER) else q.setLong(i, value) }
+                    q.setLong(4, requireNotNull(row[0])); q.addBatch()
+                }
+                q.executeBatch()
+            }
+        } }
+    }
+    private fun connection(): Connection = DriverManager.getConnection(url).also { db ->
+        db.createStatement().use { it.execute("PRAGMA busy_timeout=10000") }
+    }
+    @Synchronized private fun <T> transaction(action: (Connection) -> T): T = connection().use { db ->
+        db.autoCommit = false
+        try { action(db).also { db.commit() } } catch (e: Exception) { db.rollback(); throw e }
+    }
+    private fun put(db: Connection, draft: CheckoutDraft) {
+        db.prepareStatement("""INSERT INTO CheckoutDrafts(Id,ChatId,UserId,Status,PaymentId,Json) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(Id) DO UPDATE SET Status=excluded.Status,PaymentId=excluded.PaymentId,Json=excluded.Json
+            WHERE CheckoutDrafts.Status <> 'PAID'""").use { q ->
+            q.setString(1, draft.id); q.setLong(2, draft.chatId); q.setLong(3, draft.userId)
+            q.setString(4, draft.stage); q.setString(5, draft.paymentId); q.setString(6, gson.toJson(draft)); q.executeUpdate()
+        }
+    }
+    fun save(draft: CheckoutDraft) = transaction { put(it, draft) }
+    fun transition(draft: CheckoutDraft, eventKey: String, response: JsonObject) = transaction { db ->
+        put(db, draft)
+        db.prepareStatement("INSERT INTO Conversations VALUES(?,?,?) ON CONFLICT(ChatId,UserId) DO UPDATE SET DraftId=excluded.DraftId").use {
+            it.setLong(1, draft.chatId); it.setLong(2, draft.userId); it.setString(3, draft.id); it.executeUpdate()
+        }
+        db.prepareStatement("INSERT OR IGNORE INTO CheckoutEvents(EventKey,ChatId,UserId,Response) VALUES(?,?,?,?)").use {
+            it.setString(1, eventKey); it.setLong(2, draft.chatId); it.setLong(3, draft.userId); it.setString(4, response.toString()); it.executeUpdate()
+        }
+    }
+    fun draft(id: String): CheckoutDraft? = connection().use { db ->
+        db.prepareStatement("SELECT Json FROM CheckoutDrafts WHERE Id=?").use { q ->
+            q.setString(1, id); q.executeQuery().use { if (it.next()) gson.fromJson(it.getString(1), CheckoutDraft::class.java) else null }
+        }
+    }
+    fun current(chatId: Long, userId: Long): CheckoutDraft? = connection().use { db ->
+        db.prepareStatement("SELECT d.Json FROM Conversations c JOIN CheckoutDrafts d ON d.Id=c.DraftId WHERE c.ChatId=? AND c.UserId=?").use { q ->
+            q.setLong(1, chatId); q.setLong(2, userId); q.executeQuery().use { if (it.next()) gson.fromJson(it.getString(1), CheckoutDraft::class.java) else null }
+        }
+    }
+    fun findByPayment(id: String): CheckoutDraft? = connection().use { db ->
+        db.prepareStatement("SELECT Json FROM CheckoutDrafts WHERE PaymentId=?").use { q ->
+            q.setString(1, id); q.executeQuery().use { if (it.next()) gson.fromJson(it.getString(1), CheckoutDraft::class.java) else null }
+        }
+    }
+    fun leave(chatId: Long, userId: Long) = transaction { db ->
+        db.prepareStatement("DELETE FROM Conversations WHERE ChatId=? AND UserId=?").use { it.setLong(1, chatId); it.setLong(2, userId); it.executeUpdate() }
+    }
+    fun response(key: String, chatId: Long, userId: Long): JsonObject? = connection().use { db ->
+        db.prepareStatement("SELECT Response FROM CheckoutEvents WHERE EventKey=? AND ChatId=? AND UserId=?").use { q ->
+            q.setString(1, key); q.setLong(2, chatId); q.setLong(3, userId)
+            q.executeQuery().use { if (it.next()) gson.fromJson(it.getString(1), JsonObject::class.java) else null }
+        }
+    }
+    fun delivered(key: String): Boolean = connection().use { db ->
+        db.prepareStatement("SELECT Delivered FROM CheckoutEvents WHERE EventKey=?").use { q ->
+            q.setString(1, key); q.executeQuery().use { it.next() && it.getInt(1) == 1 }
+        }
+    }
+    fun markDelivered(key: String) = transaction { db ->
+        db.prepareStatement("UPDATE CheckoutEvents SET Delivered=1 WHERE EventKey=?").use { it.setString(1, key); it.executeUpdate() }
+    }
+    fun recordPaid(draft: CheckoutDraft, paymentId: String, notification: JsonObject): Boolean = transaction { db ->
+        val address = requireNotNull(draft.address)
+        val lat = requireNotNull(address.latitude); val lon = requireNotNull(address.longitude)
+        db.prepareStatement("""INSERT OR IGNORE INTO Orders(ServiceName,Price,Phone,ServiceDate,CreateDateTime,Address,
+            AddressLatitude,AddressLongitude,Email,PaymentId,CheckoutId,UserId,ChatId,ServiceId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""").use { q ->
+            q.setString(1, draft.serviceName); q.setString(2, draft.price); q.setString(3, draft.phone)
+            q.setString(4, draft.serviceDate); q.setString(5, Instant.now().toString()); q.setString(6, address.formatted)
+            q.setDouble(7, lat); q.setDouble(8, lon); q.setString(9, draft.email); q.setString(10, paymentId); q.setString(11, draft.id)
+            q.setLong(12, draft.userId); q.setLong(13, draft.chatId)
+            if (draft.serviceId == null) q.setNull(14, Types.INTEGER) else q.setInt(14, draft.serviceId)
+            val inserted = q.executeUpdate() == 1
+            val paid = draft.copy(stage = "PAID", paymentId = paymentId)
+            db.prepareStatement("UPDATE CheckoutDrafts SET Status='PAID',PaymentId=?,Json=? WHERE Id=?").use {
+                it.setString(1, paymentId); it.setString(2, gson.toJson(paid)); it.setString(3, draft.id); it.executeUpdate()
+            }
+            db.prepareStatement("INSERT OR IGNORE INTO OrderNotifications(PaymentId,ChatId,Body) VALUES(?,?,?)").use {
+                it.setString(1, paymentId); it.setLong(2, draft.chatId); it.setString(3, notification.toString()); it.executeUpdate()
+            }
+            inserted
+        }
+    }
+    fun orders(date: LocalDate): List<OrderRecord> = connection().use { db ->
+        db.prepareStatement("SELECT * FROM Orders WHERE ServiceDate=? ORDER BY CreateDateTime,Id").use { q ->
+            q.setString(1, date.toString()); q.executeQuery().use { rs -> buildList {
+                while (rs.next()) add(readOrder(rs))
+            } }
+        }
+    }
+    fun latestOrder(chatId: Long, userId: Long): OrderRecord? = connection().use { db ->
+        db.prepareStatement("SELECT * FROM Orders WHERE UserId=? AND ChatId=? ORDER BY julianday(CreateDateTime) DESC,Id DESC LIMIT 1").use { q ->
+            q.setLong(1, userId); q.setLong(2, chatId)
+            q.executeQuery().use { rs -> if (rs.next()) readOrder(rs) else null }
+        }
+    }
+    private fun readOrder(rs: ResultSet): OrderRecord = OrderRecord(rs.getLong("Id"), rs.getString("ServiceName"), rs.getString("Price"), rs.getString("Phone"),
+        rs.getString("ServiceDate"), rs.getString("CreateDateTime"), rs.getString("Address"), rs.getDouble("AddressLatitude"),
+        rs.getDouble("AddressLongitude"), rs.getString("Email"), rs.getString("PaymentId"),
+        rs.getLong("UserId").let { if (rs.wasNull()) null else it }, rs.getLong("ChatId").let { if (rs.wasNull()) null else it },
+        rs.getInt("ServiceId").let { if (rs.wasNull()) null else it })
+    fun notifications(): List<PendingNotification> = connection().use { db ->
+        db.prepareStatement("SELECT * FROM OrderNotifications WHERE Delivered=0 LIMIT 20").use { q -> q.executeQuery().use { rs -> buildList {
+            while (rs.next()) add(PendingNotification(rs.getString("PaymentId"), rs.getLong("ChatId"), gson.fromJson(rs.getString("Body"), JsonObject::class.java)))
+        } } }
+    }
+    fun notificationDelivered(id: String) = transaction { db ->
+        db.prepareStatement("UPDATE OrderNotifications SET Delivered=1 WHERE PaymentId=?").use { it.setString(1, id); it.executeUpdate() }
+    }
+}

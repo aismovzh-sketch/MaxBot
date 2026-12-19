@@ -15,7 +15,13 @@ data class MaxBotConfig(
     @SerializedName("BotToken") val botToken: String? = null,
     @SerializedName("Services") val services: List<Service> = emptyList(),
     @SerializedName("DadataApiKey") val dadataApiKey: String? = null,
-    @SerializedName("DadataSecretKey") val dadataSecretKey: String? = null
+    @SerializedName("DadataSecretKey") val dadataSecretKey: String? = null,
+    @SerializedName("City") val city: String = "",
+    @SerializedName("YooKassaShopId") val yooKassaShopId: String? = null,
+    @SerializedName("YooKassaSecretKey") val yooKassaSecretKey: String? = null,
+    @SerializedName("YooKassaReturnUrl") val yooKassaReturnUrl: String? = null,
+    @SerializedName("YooKassaVatCode") val yooKassaVatCode: Int = 1,
+    @SerializedName("YooKassaTaxSystemCode") val yooKassaTaxSystemCode: Int? = null
 ) {
     fun effectiveToken(environmentToken: String?): String? =
         botToken?.takeIf { it.isNotBlank() } ?: environmentToken?.takeIf { it.isNotBlank() }
@@ -52,7 +58,7 @@ object MaxBotConfigLoader {
     fun parse(json: String): MaxBotConfig {
         // Explicit parsing prevents Gson from bypassing Kotlin's non-null constructor contracts.
         val root = gson.fromJson(json, JsonElement::class.java).obj("config")
-        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey")
+        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey", "City", "YooKassaShopId", "YooKassaSecretKey", "YooKassaReturnUrl", "YooKassaVatCode", "YooKassaTaxSystemCode")
         val services = if (!root.has("Services")) emptyList() else root.array("Services").mapIndexed { index, element ->
             val service = element.obj("Services[$index]")
             service.only("Id", "Name", "Price")
@@ -71,10 +77,22 @@ object MaxBotConfigLoader {
             })
         }
         return MaxBotConfig(steps, root.optionalString("BotToken"), services,
-            root.optionalString("DadataApiKey"), root.optionalString("DadataSecretKey")).also(::validate)
+            root.optionalString("DadataApiKey"), root.optionalString("DadataSecretKey"), root.optionalString("City") ?: "",
+            root.optionalString("YooKassaShopId"), root.optionalString("YooKassaSecretKey"), root.optionalString("YooKassaReturnUrl"),
+            root.optionalInt("YooKassaVatCode") ?: 1, root.optionalInt("YooKassaTaxSystemCode")).also(::validate)
     }
 
     fun validate(config: MaxBotConfig) {
+        require(config.city.length <= 150 && config.city.none { it.isISOControl() }) { "Укажите название города длиной до 150 символов." }
+        require(config.yooKassaVatCode in 1..12) { "Некорректный код НДС ЮKassa." }
+        require(config.yooKassaTaxSystemCode == null || config.yooKassaTaxSystemCode in 1..6) { "Некорректная система налогообложения ЮKassa." }
+        listOf(config.yooKassaShopId, config.yooKassaSecretKey).forEach { value ->
+            require(value.isNullOrEmpty() || value.none { it.isWhitespace() || it.isISOControl() }) { "Данные доступа ЮKassa не должны содержать пробелы." }
+        }
+        if (!config.yooKassaReturnUrl.isNullOrBlank()) {
+            val uri = runCatching { URI(config.yooKassaReturnUrl) }.getOrNull()
+            require(uri?.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Укажите полный HTTPS-адрес возврата после оплаты." }
+        }
         listOf("API-ключ DaData" to config.dadataApiKey, "Секретный ключ DaData" to config.dadataSecretKey).forEach { (name, value) ->
             require(value.isNullOrEmpty() || value.none { it.isWhitespace() || it.isISOControl() }) { "$name не должен содержать пробелы или переносы строк." }
         }
@@ -97,8 +115,9 @@ object MaxBotConfigLoader {
             require(step.items.count { it.type == ChatItemType.Address || (it.type == ChatItemType.Text && (it.nextStepId != null || it.serviceId != null)) } <= 1) {
                 "Шаг ${step.id}: допускается один ввод адреса или одно действие после текстового ответа."
             }
-            require(step.items.count { it.type == ChatItemType.Button || it.type == ChatItemType.Link } <= 30) {
-                "Step ${step.id}: maximum 30 buttons (one per row)"
+            val buttonLimit = if (step.items.any { it.type == ChatItemType.Address }) 28 else 30
+            require(step.items.count { it.type == ChatItemType.Button || it.type == ChatItemType.Link } <= buttonLimit) {
+                "Шаг ${step.id}: максимум $buttonLimit кнопок; в шаге с адресом две строки заняты выбором способа ввода."
             }
             require(step.items.filter { it.type == ChatItemType.Text || it.type == ChatItemType.Address }.joinToString("\n\n") { it.content }.length <= 4000) {
                 "Step ${step.id}: combined text exceeds 4000 characters"

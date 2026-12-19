@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Заявки · MaxMessenger</title><link rel="stylesheet" href="/orders.css"><script defer src="/orders.js"></script></head>
+<body>
+<header><a id="editor-link" href="/editor">← Редактор сценария</a><span>MaxMessenger</span></header>
+<main>
+    <div class="heading"><div><p class="eyebrow">РАБОТА С ЗАКАЗАМИ</p><h1>Оплаченные заявки</h1><p>Планируйте работу по дате оказания услуги.</p></div><span class="badge">Только подтверждённые платежи</span></div>
+    <form id="filter" class="toolbar"><label for="service-date">Дата оказания услуги<input id="service-date" type="date" required></label><button type="submit" id="show">Показать заявки</button><span id="count" role="status" aria-live="polite"></span></form>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <div id="route" class="route" hidden><div><h2>Маршрут по заявкам</h2><p>Точки идут в порядке создания заявок. Старт — ваше текущее местоположение.</p></div><a id="navigator-link">Открыть в Навигаторе ↗</a><a id="maps-link" target="_blank" rel="noopener noreferrer">Яндекс Карты ↗</a></div>
+    <div class="table-scroll"><table><caption class="sr-only">Оплаченные заявки на выбранную дату</caption><thead><tr><th>№ / создана</th><th>Услуга</th><th>Стоимость</th><th>Адрес</th><th>Телефон / email</th><th>Дата услуги</th><th>Маршрут</th></tr></thead><tbody id="orders"></tbody></table></div>
+    <div id="empty" class="empty" hidden><h2>На эту дату заявок нет</h2><p>Выберите другую дату. Здесь появятся заказы после успешной оплаты.</p></div>
+</main>
+</body></html>

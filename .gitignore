@@ -11,6 +11,10 @@ target/
 .maven-cache/
 .env
 webhook.secret
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 
 ### Eclipse ###
 .apt_generated

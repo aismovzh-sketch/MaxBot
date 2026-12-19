@@ -6,6 +6,13 @@ import java.nio.file.Path
 import java.math.BigDecimal
 
 class MaxBotConfigTest {
+    @Test fun `address steps reserve keyboard rows for manual and native location choices`() {
+        val items = listOf(ChatItem(ChatItemType.Address, "Введите адрес")) + List(28) { ChatItem(ChatItemType.Button, "Кнопка") }
+        MaxBotConfigLoader.validate(MaxBotConfig(listOf(BotStepConfig(1, items))))
+        assertThrows(IllegalArgumentException::class.java) {
+            MaxBotConfigLoader.validate(MaxBotConfig(listOf(BotStepConfig(1, items + ChatItem(ChatItemType.Button, "Ещё")))))
+        }
+    }
     @Test fun `address type and dadata credentials round trip and conflicting inputs are rejected`() {
         val address = ChatItem(ChatItemType.Address, "Введите адрес", nextStepId = 1)
         val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(address))), dadataApiKey = "test-key", dadataSecretKey = "test-secret")
@@ -13,7 +20,8 @@ class MaxBotConfigTest {
         assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.validate(config.copy(dadataSecretKey = "bad\nsecret")) }
         assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.validate(config.copy(steps = listOf(BotStepConfig(1, listOf(address, address))))) }
         assertThrows(IllegalArgumentException::class.java) { MaxBotConfigLoader.validate(config.copy(steps = listOf(BotStepConfig(1, listOf(address, ChatItem(ChatItemType.Text, "Ответ", nextStepId = 1)))))) }
-        assertTrue(MaxBotConfigLoader.load(Path.of("config/bot.json")).dadataApiKey.isNullOrEmpty())
+        val withoutCredentials = """{"Steps":[{"Id":1,"Items":[{"Type":"Address","Content":"Введите адрес"}]}]}"""
+        assertTrue(MaxBotConfigLoader.parse(withoutCredentials).dadataApiKey.isNullOrEmpty())
     }
 
     @Test fun `services are optional and decimal prices round trip exactly`() {

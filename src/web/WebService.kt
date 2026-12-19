@@ -28,6 +28,9 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
+import java.time.LocalDate
+import orders.OrderApplication
+import orders.NavigatorRoutes
 
 /** Restarts the HTTP listener and bot together, without spawning a second JVM or needing a supervisor. */
 class WebService(
@@ -36,6 +39,7 @@ class WebService(
     private val host: String = "127.0.0.1",
     private val port: Int = 8080,
     private val validateConfig: (MaxBotConfig) -> Unit = {},
+    private val orders: OrderApplication? = null,
     private val addressNormalizerFactory: (String, String) -> AddressNormalizer = { key, secret -> DadataClient(key, secret) },
     private val webhookFactory: (MaxBotConfig) -> MaxWebhook? = { null }
 ) : AutoCloseable {
@@ -74,6 +78,7 @@ class WebService(
 
     private fun startRuntime(next: Snapshot) {
         validateConfig(next.config)
+        orders?.configure(next.config)
         val webhook = webhookFactory(next.config)
         val http = HttpServer.create(InetSocketAddress(host, listenPort), 0)
         val pool = Executors.newFixedThreadPool(4)
@@ -107,6 +112,33 @@ class WebService(
                     "/editor", "/editor/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/editor.html", "text/html; charset=UTF-8") }
                     "/editor.css" -> static(exchange, "/editor.css", "text/css; charset=UTF-8")
                     "/editor.js" -> static(exchange, "/editor.js", "text/javascript; charset=UTF-8")
+                    "/orders", "/orders/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/orders.html", "text/html; charset=UTF-8") }
+                    "/orders.js" -> static(exchange, "/orders.js", "text/javascript; charset=UTF-8")
+                    "/orders.css" -> static(exchange, "/orders.css", "text/css; charset=UTF-8")
+                    "/payment/return" -> static(exchange, "/payment-return.html", "text/html; charset=UTF-8")
+                    "/api/orders" -> {
+                        requireEditorAccess(exchange)
+                        if (exchange.requestMethod != "GET") { methodNotAllowed(exchange, "GET"); return }
+                        val query = exchange.requestURI.rawQuery.orEmpty().split('&').filter { it.substringBefore('=') == "date" }
+                        require(query.size == 1) { "Выберите одну дату оказания услуги." }
+                        val date = runCatching { LocalDate.parse(URLDecoder.decode(query.single().substringAfter('='), Charsets.UTF_8)) }
+                            .getOrElse { throw ApiError(400, "Укажите одну дату в формате ГГГГ-ММ-ДД.") }
+                        val repository = orders?.store ?: throw ApiError(503, "Хранилище заказов не подключено.")
+                        val records = repository.orders(date)
+                        json(exchange, 200, mapOf("date" to date.toString(), "orders" to records,
+                            "navigatorUrl" to NavigatorRoutes.navigator(records), "mapsUrl" to NavigatorRoutes.maps(records)))
+                    }
+                    "/yookassa/webhook" -> {
+                        if (exchange.requestMethod != "POST") { methodNotAllowed(exchange, "POST"); return }
+                        val bytes = exchange.requestBody.readNBytes(65537)
+                        if (bytes.size > 65536) throw ApiError(413, "Payment notification too large")
+                        val body = gson.fromJson(bytes.toString(Charsets.UTF_8), JsonObject::class.java)
+                        require(body != null) { "Missing payment notification" }
+                        val application = orders ?: throw ApiError(503, "Payment processing is unavailable")
+                        try { application.paymentNotification(body) }
+                        catch (_: IOException) { throw ApiError(502, "Payment verification unavailable; retry notification") }
+                        exchange.sendResponseHeaders(200, -1)
+                    }
                     "/api/address/normalize" -> {
                         requireEditorAccess(exchange)
                         if (exchange.requestMethod != "POST") { methodNotAllowed(exchange, "POST"); return }
@@ -121,7 +153,8 @@ class WebService(
                         require(address.isNotEmpty() && address.length <= 300) { "Введите адрес длиной от 1 до 300 символов." }
                         require(listOf(key, secret).all { it.isNotBlank() && it.none { char -> char.isWhitespace() || char.isISOControl() } }) { "Укажите API-ключ и секретный ключ DaData в настройках." }
                         try {
-                            val formatted = addressNormalizerFactory(key, secret).normalize(address)
+                            val city = input.get("City")?.takeUnless { it.isJsonNull }?.asString ?: ""
+                            val formatted = bot.CityAddressNormalizer(addressNormalizerFactory(key, secret), city).normalize(address)
                             json(exchange, 200, mapOf("matched" to (formatted != null), "address" to formatted))
                         } catch (_: IOException) {
                             throw ApiError(502, "DaData не смогла обработать запрос. Проверьте ключи, баланс и соединение; попробуйте позже.")

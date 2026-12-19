@@ -21,6 +21,7 @@
             <span class="local-badge"><span class="dot"></span> Локальный редактор</span>
         </div>
         <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <p class="orders-nav"><a id="orders-link" href="/orders">Просмотр оплаченных заявок →</a></p>
         <section class="panel bot-settings" aria-labelledby="bot-settings-title">
             <div class="bot-settings-heading"><h2 id="bot-settings-title">Настройки бота</h2><p>Подключение к мессенджеру MAX</p></div>
             <div class="token-setting">
@@ -47,6 +48,32 @@
                     <button id="toggle-dadata-secret-key" type="button" class="button secondary" aria-controls="dadata-secret-key" aria-pressed="false" disabled>Показать</button>
                 </div>
                 <p>Оба ключа сохраняются в конфиге. Обработка выполняется на сервере через платный API стандартизации адресов DaData. Подтвердить адрес всегда должен пользователь.</p>
+                <label class="field dadata-secret-label" for="service-city"><span>Город оказания услуг</span>
+                    <input id="service-city" placeholder="Например, Москва" maxlength="150" disabled>
+                    <small>Город добавится к адресу, если клиент его не указал.</small>
+                </label>
+            </div>
+        </section>
+        <section class="panel bot-settings" aria-labelledby="payment-settings-title">
+            <div class="bot-settings-heading"><h2 id="payment-settings-title">Оплата ЮKassa</h2><p>Ссылки на оплату и чеки</p></div>
+            <div class="token-setting">
+                <label class="field" for="yookassa-shop-id"><span>Идентификатор магазина (shopId)</span><input id="yookassa-shop-id" autocomplete="off" placeholder="shopId из личного кабинета ЮKassa" disabled></label>
+                <label class="field" for="yookassa-secret-key"><span>Секретный ключ ЮKassa</span></label>
+                <div class="token-input-row">
+                    <input id="yookassa-secret-key" type="password" autocomplete="off" spellcheck="false" placeholder="test_… или live_…" disabled>
+                    <button id="toggle-yookassa-secret-key" class="button secondary" type="button" aria-controls="yookassa-secret-key" aria-pressed="false" disabled>Показать</button>
+                </div>
+                <label class="field dadata-secret-label" for="yookassa-return-url"><span>Адрес возврата после оплаты</span><input id="yookassa-return-url" type="url" placeholder="https://ваш-домен.ru/payment/return" disabled></label>
+                <label class="field" for="yookassa-vat-code"><span>Ставка НДС в чеке</span><select id="yookassa-vat-code" disabled>
+                    <option value="1">Без НДС</option><option value="2">НДС 0%</option><option value="3">НДС 10%</option><option value="4">НДС 20%</option>
+                    <option value="5">НДС 10/110</option><option value="6">НДС 20/120</option><option value="7">НДС 5%</option><option value="8">НДС 7%</option>
+                    <option value="9">НДС 5/105</option><option value="10">НДС 7/107</option><option value="11">НДС 22%</option><option value="12">НДС 22/122</option>
+                </select></label>
+                <label class="field" for="yookassa-tax-system"><span>Система налогообложения для чека</span><select id="yookassa-tax-system" disabled>
+                    <option value="">Из настроек магазина</option><option value="1">Общая</option><option value="2">УСН, доходы</option><option value="3">УСН, доходы минус расходы</option>
+                    <option value="4">ЕНВД</option><option value="5">ЕСХН</option><option value="6">Патент</option>
+                </select></label>
+                <p>Укажите ставки, соответствующие вашему магазину и кассе. В личном кабинете ЮKassa подключите уведомления payment.succeeded и payment.canceled на https://ваш-домен.ru/yookassa/webhook. После оплаты бот автоматически подтвердит заказ.</p>
             </div>
         </section>
         <details class="panel services-panel" id="services-editor" open>
@@ -67,7 +94,7 @@
             </aside>
             <section class="editing-panel" aria-label="Редактирование выбранного шага">
                 <div id="step-editor" class="panel editor-panel"><div class="loading">Загружаем ваш сценарий…</div></div>
-                <div class="restart-note"><span>↻</span><p>При сохранении служба и бот перезапустятся. Текущие диалоги начнутся заново с команды /start.</p></div>
+                <div class="restart-note"><span>↻</span><p>При сохранении служба и бот перезапустятся. Оформляемые заказы сохранятся; обычный сценарий можно начать командой /start.</p></div>
             </section>
             <aside class="preview-panel" aria-label="Предпросмотр диалога">
                 <div class="preview-heading"><h2>Предпросмотр</h2><button type="button" id="reset-preview" class="text-button" disabled>С начала ↺</button></div>

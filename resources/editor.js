@@ -6,6 +6,8 @@ const state = { config: null, selected: null, preview: null, previewService: nul
 let actionModes = new WeakMap();
 let previewRequestVersion = 0;
 let registrationTimer;
+const extraSettings = [['service-city', 'City'], ['yookassa-shop-id', 'YooKassaShopId'], ['yookassa-secret-key', 'YooKassaSecretKey'], ['yookassa-return-url', 'YooKassaReturnUrl']];
+$('orders-link').href = '/orders?sid=' + encodeURIComponent(editorSid);
 const names = { Text: 'Текст сообщения', Button: 'Кнопка с переходом', Link: 'Кнопка-ссылка', Address: 'Адрес' };
 const icons = { Text: 'T', Button: '↳', Link: '↗', Address: '⌖' };
 
@@ -38,6 +40,8 @@ function setBusy(busy) {
     $('bot-token').disabled = busy || !state.config;
     $('toggle-token').disabled = busy || !state.config;
     for (const id of ['dadata-api-key', 'dadata-secret-key', 'toggle-dadata-api-key', 'toggle-dadata-secret-key']) $(id).disabled = busy || !state.config;
+    for (const [id] of extraSettings) $(id).disabled = busy || !state.config;
+    for (const id of ['toggle-yookassa-secret-key', 'yookassa-vat-code', 'yookassa-tax-system']) $(id).disabled = busy || !state.config;
     $('services-editor').inert = busy || !state.config;
     $('add-service').disabled = busy || !state.config;
     $('workspace').classList.toggle('busy', busy);
@@ -155,7 +159,7 @@ function actionFields(item, index) {
         select.append(node('option', { value: '' }, services().length ? 'Выберите услугу…' : 'Сначала добавьте услугу в справочник'));
         services().forEach(service => select.append(node('option', { value: service.Id }, `${service.Name || 'Без названия'} · ${priceText(service.Price)}`)));
         select.value = hasValue(item.ServiceId) ? String(item.ServiceId) : '';
-        result.push(field('Услуга', select, 'Бот покажет название, цену и кнопку «Заказать еще раз».'));
+        result.push(field('Услуга', select, 'Начнётся оформление: адрес → email → телефон → дата → оплата.'));
     }
     return result;
 }
@@ -316,6 +320,12 @@ function renderPreview() {
         const pending = state.previewAddress;
         container.append(node('div', { class: 'message-bubble' }, pending.confirmed ? `Адрес подтверждён:\n\n${pending.formatted}` :
             `${pending.needsReview ? 'Проверьте внимательно: в адресе возможна неоднозначность.' : 'Проверьте адрес:'}\n\n${pending.formatted}\n\nВсё верно?`));
+        if (!pending.confirmed && Number.isFinite(pending.latitude) && Number.isFinite(pending.longitude)) {
+            const mapUrl = new URL('https://yandex.ru/maps/');
+            mapUrl.searchParams.set('pt', `${pending.longitude},${pending.latitude},pm2rdm`);
+            mapUrl.searchParams.set('z', '17');
+            container.append(node('a', { class: 'preview-button', href: mapUrl.href, target: '_blank', rel: 'noopener noreferrer' }, 'Посмотреть точку на карте ↗'));
+        }
         if (!pending.confirmed) container.append(node('div', { class: 'preview-buttons' },
             button('Подтвердить', () => {
                 const action = step.Items.find(item => item.Type === 'Address');
@@ -330,16 +340,19 @@ function renderPreview() {
     }
     const service = services().find(candidate => candidate.Id === state.previewService);
     if (service) {
-        container.append(node('div', { class: 'message-bubble' }, `оплатите услугу ${service.Name || 'Без названия'} ${String(service.Price ?? '')}`),
-            node('div', { class: 'preview-buttons' }, button('Заказать еще раз', () => {
+        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\nВведите адрес вручную или укажите местоположение.\n\nВ боте далее: подтверждение адреса → email → телефон → дата → ссылка на оплату.`),
+            node('div', { class: 'preview-buttons' },
+                button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button'),
+                button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот найдёт ближайший дом через DaData и попросит подтвердить адрес.'), 'preview-button'),
+                button('Заказать еще раз', () => {
                 state.previewService = null;
                 state.previewAddress = null;
                 state.preview = steps()[0].Id;
                 renderPreview();
             }, 'preview-button')));
         $('preview-text').disabled = $('preview-send').disabled = true;
-        $('preview-text').placeholder = 'Выберите «Заказать еще раз»';
-        $('preview-caption').textContent = 'Выбор услуги · Демонстрация без отправки в MAX';
+        $('preview-text').placeholder = 'Оформление заказа выполняется в боте';
+        $('preview-caption').textContent = 'Предпросмотр не создаёт платежи и заявки';
         return;
     }
     if (!step) return;
@@ -347,6 +360,9 @@ function renderPreview() {
     if (texts.length) container.append(node('div', { class: 'message-bubble' }, texts.join('\n\n'), node('span', { class: 'message-time' }, '12:00')));
     const rows = step.Items.filter(item => item.Type === 'Button' || item.Type === 'Link');
     const buttons = node('div', { class: 'preview-buttons' });
+    if (step.Items.some(item => item.Type === 'Address')) buttons.append(
+        button('Ввести адрес', () => $('preview-text').focus(), 'preview-button'),
+        button('Указать место', () => previewNotice('В MAX откроется штатный запрос геолокации. Здесь можно проверить адрес, введя его текстом.'), 'preview-button'));
     rows.forEach(item => buttons.append(button(`${item.Content || 'Новая кнопка'}${item.Type === 'Link' ? ' ↗' : ''}`, () => {
         if (item.Type === 'Link') {
             previewNotice(item.Url ? `Откроется сайт: ${item.Url}` : 'Добавьте адрес сайта в настройках кнопки.');
@@ -386,7 +402,7 @@ async function checkPreviewAddress(step, input) {
     try {
         const response = await fetch('/api/address/normalize', {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Editor-Sid': editorSid, 'X-CSRF-Token': state.csrf },
-            body: JSON.stringify({ Address: input, DadataApiKey: state.config.DadataApiKey, DadataSecretKey: state.config.DadataSecretKey }),
+            body: JSON.stringify({ Address: input, DadataApiKey: state.config.DadataApiKey, DadataSecretKey: state.config.DadataSecretKey, City: state.config.City || '' }),
             signal: AbortSignal.timeout(12000)
         });
         const data = await response.json();
@@ -425,6 +441,14 @@ function renderAll() {
 }
 
 function validationError() {
+    for (const [fieldId, key] of [['yookassa-shop-id', 'YooKassaShopId'], ['yookassa-secret-key', 'YooKassaSecretKey']]) {
+        if (/\s|[\x00-\x1f\x7f]/u.test(state.config[key] || '')) return { message: 'Данные доступа ЮKassa не должны содержать пробелы.', fieldId };
+    }
+    if (state.config.YooKassaReturnUrl) {
+        let valid = false;
+        try { const url = new URL(state.config.YooKassaReturnUrl); valid = url.protocol === 'https:' && !url.username; } catch { /* Field error below. */ }
+        if (!valid) return { message: 'Укажите полный HTTPS-адрес возврата после оплаты.', fieldId: 'yookassa-return-url' };
+    }
     for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey']]) {
         if (/\s|[\x00-\x1f\x7f]/u.test(state.config[key] || '')) return { message: 'Ключи DaData не должны содержать пробелы или переносы строк.', fieldId };
     }
@@ -442,7 +466,8 @@ function validationError() {
     for (const [index, step] of steps().entries()) {
         const fail = (message, fieldId) => ({ message: `Шаг ${index + 1}: ${message}`, stepId: step.Id, fieldId });
         if (!step.Items.length) return fail('добавьте хотя бы один текст или кнопку.');
-        if (step.Items.filter(item => item.Type === 'Button' || item.Type === 'Link').length > 30) return fail('допускается не больше 30 кнопок.');
+        const buttonLimit = step.Items.some(item => item.Type === 'Address') ? 28 : 30;
+        if (step.Items.filter(item => item.Type === 'Button' || item.Type === 'Link').length > buttonLimit) return fail(`допускается не больше ${buttonLimit} кнопок${buttonLimit === 28 ? ' — ещё две строки занимает выбор способа ввода адреса' : ''}.`);
         if (step.Items.filter(item => item.Type === 'Address' || (item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)))).length > 1) return fail('оставьте один ввод адреса или одно действие после текстового ответа.');
         if (step.Items.filter(item => item.Type === 'Text' || item.Type === 'Address').map(item => item.Content).join('\n\n').length > 4000) return fail('сократите общий текст до 4000 символов.');
         for (const [itemIndex, item] of step.Items.entries()) {
@@ -470,6 +495,12 @@ async function fetchConfig() {
 
 function acceptConfig(data) {
     state.config = data.config;
+    for (const [fieldId, key] of extraSettings) $(fieldId).value = state.config[key] || '';
+    $('yookassa-vat-code').value = String(state.config.YooKassaVatCode || 1);
+    $('yookassa-tax-system').value = state.config.YooKassaTaxSystemCode == null ? '' : String(state.config.YooKassaTaxSystemCode);
+    $('yookassa-secret-key').type = 'password';
+    $('toggle-yookassa-secret-key').textContent = 'Показать';
+    $('toggle-yookassa-secret-key').setAttribute('aria-pressed', 'false');
     renderRegistration(data.webhookRegistration);
     state.config.Services ||= [];
     actionModes = new WeakMap();
@@ -594,6 +625,15 @@ for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secre
     });
 }
 $('add-step').addEventListener('click', addStep);
+for (const [fieldId, key] of extraSettings) $(fieldId).addEventListener('input', event => {
+    state.config[key] = event.target.value.trim(); state.dirty = true; updateSaveState();
+});
+$('yookassa-vat-code').addEventListener('change', event => { state.config.YooKassaVatCode = Number(event.target.value); state.dirty = true; updateSaveState(); });
+$('yookassa-tax-system').addEventListener('change', event => { state.config.YooKassaTaxSystemCode = event.target.value === '' ? null : Number(event.target.value); state.dirty = true; updateSaveState(); });
+$('toggle-yookassa-secret-key').addEventListener('click', () => {
+    const show = $('yookassa-secret-key').type === 'password'; $('yookassa-secret-key').type = show ? 'text' : 'password';
+    $('toggle-yookassa-secret-key').textContent = show ? 'Скрыть' : 'Показать'; $('toggle-yookassa-secret-key').setAttribute('aria-pressed', String(show));
+});
 $('add-service').addEventListener('click', addService);
 $('save').addEventListener('click', save);
 $('reset-preview').addEventListener('click', () => { previewRequestVersion++; state.previewAddressBusy = false; state.previewAddress = null; state.previewService = null; state.preview = steps()[0].Id; renderPreview(); });

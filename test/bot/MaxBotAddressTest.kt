@@ -25,6 +25,67 @@ class MaxBotAddressTest {
         BotStepConfig(20, listOf(ChatItem(ChatItemType.Text, "Следующий шаг")))
     ), services = listOf(Service(0, "Доставка", BigDecimal("100.50"))))
 
+    @Test fun `location without text is accepted after native choice and duplicate lookup is avoided`() {
+        var calls = 0
+        val geoNormalizer = object : AddressNormalizer {
+            override fun normalize(address: String): FormattedAddress? = throw AssertionError("Not text")
+            override fun reverse(latitude: Double, longitude: Double): FormattedAddress {
+                calls++
+                return FormattedAddress("г Москва, ул Тверская, д 10", latitude = 55.76, longitude = 37.61)
+            }
+        }
+        val bot = MaxBot(config(), api, geoNormalizer)
+        bot.handle(start())
+        val choice = api.messages.last().second
+        assertEquals("Ввести адрес", buttons(choice)[0].asJsonArray[0].asJsonObject.get("text").asString)
+        val request = buttons(choice)[1].asJsonArray[0].asJsonObject
+        assertEquals("request_geo_location", request.get("type").asString); assertFalse(request.get("quick").asBoolean)
+        val update = location("geo", 55.761, 37.611)
+        api.failNext = true
+        assertThrows(IOException::class.java) { bot.handle(update) }
+        bot.handle(update); bot.handle(update)
+        assertEquals(1, calls)
+        assertNull(bot.confirmedAddress(10, 20, 10))
+        bot.handle(click("confirm", payload(api.messages.last().second)))
+        assertEquals("Следующий шаг", api.answers.last().first!!.get("text").asString)
+        assertEquals(55.76, bot.confirmedAddress(10, 20, 10)!!.latitude!!, 0.00001)
+    }
+
+    @Test fun `manual choice accepts text with nullable attachments and invalid location cannot advance`() {
+        val bot = MaxBot(config(), api, normalizer)
+        bot.handle(start())
+        bot.handle(click("manual", payload(api.messages.last().second)))
+        assertTrue(api.answers.last().first!!.get("text").asString.contains("Введите адрес"))
+        assertThrows(IllegalArgumentException::class.java) { bot.handle(location("bad", 91.0, 37.6)) }
+        assertEquals(0, normalizer.calls)
+        val text = input("text", "Тверская 10")
+        text.getAsJsonObject("message").getAsJsonObject("body").add("attachments", com.google.gson.JsonNull.INSTANCE)
+        bot.handle(text)
+        assertEquals(1, normalizer.calls)
+    }
+
+    @Test fun `confirmation includes map pin and retry removes it`() {
+        normalizer.result = FormattedAddress("г Москва, ул Тверская, д 10", latitude = 55.760123456, longitude = 37.610123456)
+        val bot = MaxBot(config(), api, normalizer)
+        bot.handle(start()); bot.handle(input("address", "Тверская 10"))
+        val message = api.messages.last().second
+        val location = message.getAsJsonArray("attachments").map { it.asJsonObject }.single { it.get("type").asString == "location" }
+        assertEquals(55.760123, location.get("latitude").asDouble, 0.00000001)
+        assertEquals(37.610123, location.get("longitude").asDouble, 0.00000001)
+        assertFalse(location.has("payload"))
+        assertEquals("Подтвердить", buttons(message)[0].asJsonArray[0].asJsonObject.get("text").asString)
+        bot.handle(click("retry", payload(message, 1)))
+        assertTrue(api.answers.last().first!!.getAsJsonArray("attachments").none { it.asJsonObject.get("type").asString == "location" })
+    }
+
+    @Test fun `address without coordinates retains confirmation without a map pin`() {
+        val bot = MaxBot(config(), api, normalizer)
+        bot.handle(start()); bot.handle(input("address", "Тверская 10"))
+        val message = api.messages.last().second
+        assertTrue(message.getAsJsonArray("attachments").none { it.asJsonObject.get("type").asString == "location" })
+        assertEquals(2, buttons(message).size())
+    }
+
     @Test fun `address is formatted but never accepted or advanced without confirmation`() {
         val bot = MaxBot(config(), api, normalizer)
         bot.handle(start())
@@ -155,6 +216,9 @@ class MaxBotAddressTest {
     }
 
     private fun start() = json(mapOf("update_type" to "bot_started", "timestamp" to 123, "chat_id" to 10, "user" to mapOf("user_id" to 20)))
+    private fun location(id: String, latitude: Double, longitude: Double) = json(mapOf("update_type" to "message_created", "message" to mapOf(
+        "sender" to mapOf("user_id" to 20), "recipient" to mapOf("chat_id" to 10, "chat_type" to "dialog"),
+        "body" to mapOf("mid" to id, "text" to null, "attachments" to listOf(mapOf("type" to "location", "latitude" to latitude, "longitude" to longitude))))))
     private fun input(id: String, text: String) = json(mapOf("update_type" to "message_created", "message" to mapOf(
         "sender" to mapOf("user_id" to 20, "is_bot" to false), "recipient" to mapOf("chat_id" to 10, "chat_type" to "dialog"),
         "body" to mapOf("mid" to id, "text" to text))))

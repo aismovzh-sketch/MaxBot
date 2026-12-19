@@ -83,7 +83,9 @@ class AddressPreviewTest {
             val uri = URI("http://127.0.0.1:${service.boundPort}/api/config")
             fun get(): JsonObject = JsonParser.parseString(client.send(HttpRequest.newBuilder(uri).header("X-Editor-Sid", sid).GET().build(), HttpResponse.BodyHandlers.ofString()).body()).asJsonObject
             val before = get()
-            val updated = config.copy(dadataApiKey = "test-api-key", dadataSecretKey = "test-secret-key")
+            val updated = config.copy(dadataApiKey = "test-api-key", dadataSecretKey = "test-secret-key", city = "Москва",
+                yooKassaShopId = "test-shop", yooKassaSecretKey = "test-secret", yooKassaReturnUrl = "https://example.ru/payment/return",
+                yooKassaVatCode = 11, yooKassaTaxSystemCode = 2)
             val result = client.send(HttpRequest.newBuilder(uri).header("X-Editor-Sid", sid).header("X-CSRF-Token", before.get("csrfToken").asString)
                 .header("If-Match", before.get("version").asString).header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString(MaxBotConfigLoader.serialize(updated))).build(), HttpResponse.BodyHandlers.ofString())
