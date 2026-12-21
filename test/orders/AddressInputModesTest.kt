@@ -78,24 +78,26 @@ class AddressInputModesTest {
         assertTrue(db.current(10, 20)!!.address!!.fromLocation)
     }
 
-    @Test fun `location never calls either normalizer method even when city and credentials are available`() {
+    @Test fun `failed reverse lookup still accepts the original location`() {
+        var calls = 0
         val forbidden = object : AddressNormalizer {
             override fun normalize(address: String): FormattedAddress? = throw AssertionError("Unexpected text lookup")
-            override fun reverse(latitude: Double, longitude: Double): FormattedAddress? = throw AssertionError("Unexpected reverse lookup")
+            override fun reverse(latitude: Double, longitude: Double): FormattedAddress? { calls++; throw java.io.IOException("offline") }
         }
         val db = store(); val checkout = CheckoutService(config.copy(city = "Ишим"), db, forbidden, null, null)
         checkout.select(10, 20, config.services.first(), "select")
         val candidate = checkout.location(10, 20, GeoPoint(56.1, 69.4), "geo")!!
         complete(checkout, candidate)
         assertEquals(1, db.orders(LocalDate.parse("2020-01-01")).size)
+        assertEquals(1, calls)
     }
 
-    @Test fun `coordinates missing or marked undefined still request restart`() {
+    @Test fun `coordinates missing or marked undefined offer another address or location`() {
         for (invalid in listOf(FormattedAddress("Ишим", latitude = null, longitude = null),
             FormattedAddress("Ишим", latitude = 56.1, longitude = 69.4, coordinateQuality = 5))) {
             val checkout = CheckoutService(config, store(), AddressNormalizer { invalid }, null, null)
             checkout.select(10, 20, config.services.first(), "select")
-            assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "Ишим", "address") }
+            assertTrue(checkout.text(10, 20, "Ишим", "address")!!.get("text").asString.contains("Введите адрес заново"))
         }
     }
 }

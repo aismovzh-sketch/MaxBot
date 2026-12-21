@@ -55,6 +55,8 @@ class DadataClientTest {
             assertEquals(55.761, sent.get("lat").asDouble, 0.00001); assertEquals(1, sent.get("count").asInt)
             assertEquals(100, sent.get("radius_meters").asInt)
             assertEquals("Token api-key", token.get()); assertNull(secret.get())
+            response.set("""{"suggestions":[{"value":"г Москва, ул Тверская, д 10","data":{"house":"10","city":"Москва","geo_lat":"55.76","geo_lon":"37.61","qc_geo":null}}]}""")
+            assertNotNull(client.reverse(55.761, 37.611))
             response.set("""{"suggestions":[{"value":"г Москва","data":{"city":"Москва"}}]}""")
             assertNull(client.reverse(55.76, 37.61))
             response.set("""{"suggestions":[]}"""); assertNull(client.reverse(55.76, 37.61))

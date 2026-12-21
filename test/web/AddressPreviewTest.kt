@@ -20,6 +20,36 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 
 class AddressPreviewTest {
+    @Test fun `preview selects yandex with unsaved key and city and persists provider settings`() {
+        val directory = Files.createTempDirectory("yandex-preview-"); val path = directory.resolve("bot.json")
+        val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Address, "Адрес")))) )
+        Files.writeString(path, MaxBotConfigLoader.serialize(config))
+        var calls = 0
+        val service = WebService(path, editorSid = sid, port = 0, addressNormalizerFactory = { _, _ -> throw AssertionError("Wrong provider") },
+            yandexNormalizerFactory = { key ->
+                assertEquals("unsaved-yandex-key", key)
+                AddressNormalizer { address ->
+                    calls++; assertEquals("Ишим, Лермонтова 39", address)
+                    FormattedAddress("Ишим, Лермонтова, 39", latitude = 56.1, longitude = 69.4, city = "Ишим")
+                }
+            })
+        try {
+            service.start(); val client = HttpClient.newHttpClient(); val base = "http://127.0.0.1:${service.boundPort}"
+            val settings = JsonParser.parseString(client.send(HttpRequest.newBuilder(URI("$base/api/config")).header("X-Editor-Sid", sid).GET().build(), HttpResponse.BodyHandlers.ofString()).body()).asJsonObject
+            val result = client.send(HttpRequest.newBuilder(URI("$base/api/address/normalize"))
+                .header("X-Editor-Sid", sid).header("X-CSRF-Token", settings.get("csrfToken").asString).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("""{"Address":"Лермонтова 39","City":"Ишим","GeocodingProvider":"Yandex","YandexApiKey":"unsaved-yandex-key"}""")).build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(200, result.statusCode()); assertEquals(1, calls)
+            assertTrue(JsonParser.parseString(result.body()).asJsonObject.get("matched").asBoolean)
+            assertFalse(result.body().contains("unsaved-yandex-key"))
+            val updated = config.copy(geocodingProvider = bot.GeocodingProvider.Yandex, yandexApiKey = "unsaved-yandex-key")
+            val save = client.send(HttpRequest.newBuilder(URI("$base/api/config"))
+                .header("X-Editor-Sid", sid).header("X-CSRF-Token", settings.get("csrfToken").asString).header("Content-Type", "application/json").header("If-Match", settings.get("version").asString)
+                .PUT(HttpRequest.BodyPublishers.ofString(MaxBotConfigLoader.serialize(updated))).build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(202, save.statusCode())
+            assertEquals(updated, MaxBotConfigLoader.load(path))
+        } finally { service.close() }
+    }
     private val sid = "address-preview-sid-0123456789-abcdefghijk"
 
     @Test fun `disabled dadata rejects preview requests without constructing a provider`() {

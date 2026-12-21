@@ -13,11 +13,12 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
     private val steps = config.steps.associateBy { it.id }
     private val services = config.services.associateBy { it.id }
     private val firstStep = config.steps.first().id
-    private val dadataEnabled = config.dadataEnabled
+    private val geocodingEnabled = config.geocodingEnabled()
     private data class Conversation(val chatId: Long, val userId: Long)
     private data class AddressState(val candidate: FormattedAddress, val itemIndex: Int, val confirmed: Boolean = false)
     private data class Session(val stepId: Int, val revision: String = UUID.randomUUID().toString(), val serviceId: Int? = null,
-        val address: AddressState? = null, val confirmedAddresses: Map<Int, FormattedAddress> = emptyMap(), val addressManual: Boolean = false)
+        val address: AddressState? = null, val confirmedAddresses: Map<Int, FormattedAddress> = emptyMap(), val addressManual: Boolean = false,
+        val addressError: String? = null)
     private data class CachedAddress(val result: FormattedAddress?)
     private val normalized = object : LinkedHashMap<String, CachedAddress>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedAddress>?) = size > 128
@@ -181,9 +182,9 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             else api.answerCallback(callbackId, message = response)
             return
         }
-        if (dadataEnabled && current != null && current.serviceId == null && current.address == null && parts == listOf("address", "manual", current.revision) &&
+        if (geocodingEnabled && current != null && current.serviceId == null && current.address == null && parts == listOf("address", "manual", current.revision) &&
             steps.getValue(current.stepId).items.any { it.type == ChatItemType.Address }) {
-            val next = current.copy(addressManual = true, revision = UUID.randomUUID().toString())
+            val next = current.copy(addressManual = true, addressError = null, revision = UUID.randomUUID().toString())
             api.answerCallback(callbackId, message = render(next)); sessions[conversation] = next
             return
         }
@@ -247,10 +248,10 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
         sessions[Conversation(chatId, userId)]?.confirmedAddresses?.get(stepId)
 
     private fun onAddressInput(conversation: Conversation, current: Session, index: Int, input: String? = null, eventKey: String, location: GeoPoint? = null) {
-        if (location == null && !dadataEnabled) throw RestartConversation("Ввод адреса текстом отключён. Укажите местоположение кнопкой бота.")
+        if (location == null && !geocodingEnabled) throw RestartConversation("Ввод адреса текстом отключён. Укажите местоположение кнопкой бота.")
         var error: String? = null
         val candidate = when {
-            location != null -> location.asAddress()
+            location != null -> normalized.getOrPut(eventKey) { CachedAddress(locationAddress(location, if (geocodingEnabled) addressNormalizer else null)) }.result
             input != null && input.length > 300 -> { error = "Адрес слишком длинный. Введите не больше 300 символов."; null }
             addressNormalizer == null -> { error = "Проверка адреса временно недоступна. Попробуйте позже."; null }
             else -> try {
@@ -261,7 +262,10 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
         if (candidate == null) {
             val explanation = error ?: if (location != null) "Не удалось определить адрес дома по местоположению. Введите адрес вручную или отправьте другую точку."
                 else "Не удалось распознать адрес. Укажите город, улицу и дом и введите адрес заново."
-            throw RestartConversation(explanation)
+            val retry = current.copy(address = null, addressManual = false, addressError = "$explanation\n\nВведите адрес заново или укажите точку на карте.", revision = UUID.randomUUID().toString())
+            api.sendMessage(conversation.chatId, render(retry))
+            sessions[conversation] = retry
+            return
         }
         val next = Session(current.stepId, address = AddressState(candidate, index), confirmedAddresses = current.confirmedAddresses)
         val body = render(next)
@@ -291,8 +295,8 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             )))
         }
         val step = steps.getValue(session.stepId)
-        val text = step.items.filter { it.type == ChatItemType.Text || it.type == ChatItemType.Address }.joinToString("\n\n") {
-            if (it.type == ChatItemType.Address && !dadataEnabled) "Укажите местоположение с помощью кнопки ниже." else it.content
+        val text = session.addressError ?: step.items.filter { it.type == ChatItemType.Text || it.type == ChatItemType.Address }.joinToString("\n\n") {
+            if (it.type == ChatItemType.Address && !geocodingEnabled) "Укажите местоположение с помощью кнопки ниже." else it.content
         }
         val rows = step.items.mapIndexedNotNull { index, item ->
             when (item.type) {
@@ -303,8 +307,8 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
             }
         }
         val addressRows = if (step.items.any { it.type == ChatItemType.Address }) buildList {
-            if (dadataEnabled && !session.addressManual) add(listOf(mapOf("type" to "callback", "text" to "Ввести адрес", "payload" to "address:manual:${session.revision}")))
-            add(listOf(requestLocationButton()))
+            if (geocodingEnabled && !session.addressManual) add(listOf(mapOf("type" to "callback", "text" to if (session.addressError != null) "Ввести адрес заново" else "Ввести адрес", "payload" to "address:manual:${session.revision}")))
+            if (!session.addressManual || !geocodingEnabled) add(listOf(requestLocationButton()))
         } else emptyList()
         return message(text, addressRows + rows)
     }

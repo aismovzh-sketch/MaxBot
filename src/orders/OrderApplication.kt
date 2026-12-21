@@ -1,6 +1,6 @@
 package orders
 
-import bot.DadataClient
+import bot.Geocoders
 import bot.MaxApiClient
 import bot.MaxBotConfig
 import com.google.gson.JsonObject
@@ -27,7 +27,7 @@ class OrderApplication(path: Path,
     }
     fun configure(config: MaxBotConfig) {
         val gateway = gatewayFactory(config)
-        checkout = CheckoutService(config, store, DadataClient.fromConfig(config), gateway, tokenProvider(config)?.let { MaxApiClient(it) })
+        checkout = CheckoutService(config, store, Geocoders.fromConfig(config), gateway, tokenProvider(config)?.let { MaxApiClient(it) })
     }
     fun paymentNotification(body: JsonObject) = requireNotNull(checkout).paymentNotification(body)
     override fun close() { notifications.shutdownNow() }

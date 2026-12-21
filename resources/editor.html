@@ -35,10 +35,11 @@
             </div>
         </section>
         <section class="panel bot-settings" id="dadata-settings" aria-labelledby="dadata-title">
-            <div class="bot-settings-heading"><h2 id="dadata-title">Проверка адресов</h2><p>Стандартизация DaData</p></div>
+            <div class="bot-settings-heading"><h2 id="dadata-title">Проверка адресов</h2><p>Геокодирование</p></div>
             <div class="token-setting">
-                <label class="dadata-enabled-setting"><input id="dadata-enabled" type="checkbox" checked disabled><span>Использовать DaData для ввода адреса</span></label>
-                <p>Если выключить, бот предложит только отправить местоположение. Ввод адреса текстом и запросы к DaData будут отключены после сохранения.</p>
+                <label class="field" for="geocoding-provider"><span>Сервис геокодирования</span><select id="geocoding-provider" disabled><option value="Dadata">DaData</option><option value="Yandex">Яндекс</option><option value="None">Без геокодирования</option></select></label>
+                <p>Сервис проверяет введённый адрес и пытается определить адрес по местоположению. Если адрес точки не найден, сохраняются её координаты. Без геокодирования доступна только отправка местоположения.</p>
+                <div id="dadata-credentials">
                 <label class="field" for="dadata-api-key"><span>API-ключ DaData</span></label>
                 <div class="token-input-row">
                     <input id="dadata-api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="API-ключ из личного кабинета DaData" disabled>
@@ -50,6 +51,12 @@
                     <button id="toggle-dadata-secret-key" type="button" class="button secondary" aria-controls="dadata-secret-key" aria-pressed="false" disabled>Показать</button>
                 </div>
                 <p>Оба ключа сохраняются в конфиге. Обработка выполняется на сервере через платный API стандартизации адресов DaData. Подтвердить адрес всегда должен пользователь.</p>
+                </div>
+                <div id="yandex-credentials" hidden>
+                    <label class="field" for="yandex-api-key"><span>API-ключ геокодера Яндекса</span></label>
+                    <div class="token-input-row"><input id="yandex-api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Ключ HTTP Геокодера из кабинета Яндекса" disabled><button id="toggle-yandex-api-key" type="button" class="button secondary" aria-controls="yandex-api-key" aria-pressed="false" disabled>Показать</button></div>
+                    <p>Ключ сохраняется в конфиге; запросы выполняются на сервере. Нужен доступ к HTTP API Геокодера Яндекса с условиями, разрешающими хранение адресов и координат в заказах.</p>
+                </div>
                 <label class="field dadata-secret-label" for="service-city"><span>Город оказания услуг</span>
                     <input id="service-city" placeholder="Например, Москва" maxlength="150" disabled>
                     <small>Необязательно. Город добавится к адресу, если клиент его не указал. Если поле пустое, клиент вводит город вместе с адресом; для геолокации город не нужен.</small>

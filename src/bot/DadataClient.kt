@@ -62,7 +62,7 @@ class DadataClient(
         private val sharedClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
         private var lastRequestNanos = 0L
         fun fromConfig(config: MaxBotConfig): AddressNormalizer? {
-            if (!config.dadataEnabled) return null
+            if (config.effectiveGeocodingProvider() != GeocodingProvider.Dadata) return null
             val key = config.dadataApiKey?.takeIf { it.isNotBlank() } ?: return null
             val secret = config.dadataSecretKey?.takeIf { it.isNotBlank() } ?: return null
             return CityAddressNormalizer(DadataClient(key, secret), config.city)
@@ -94,8 +94,8 @@ class DadataClient(
             if (formatted.isBlank() || formatted.length > 3000 || text("house").isNullOrBlank()) return null
             val lat = text("geo_lat")?.toDoubleOrNull() ?: return null
             val lon = text("geo_lon")?.toDoubleOrNull() ?: return null
-            val quality = text("qc_geo")?.toIntOrNull() ?: return null
-            if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0 || quality !in 0..1) return null
+            val quality = text("qc_geo")?.toIntOrNull()
+            if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0 || (quality != null && quality !in 0..1)) return null
             return FormattedAddress(formatted, text("fias_id"), true, lat, lon, text("city"), quality)
         } catch (_: RuntimeException) { throw IOException("Invalid DaData response") }
     }

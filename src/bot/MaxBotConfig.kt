@@ -22,8 +22,12 @@ data class MaxBotConfig(
     @SerializedName("YooKassaReturnUrl") val yooKassaReturnUrl: String? = null,
     @SerializedName("YooKassaVatCode") val yooKassaVatCode: Int = 1,
     @SerializedName("YooKassaTaxSystemCode") val yooKassaTaxSystemCode: Int? = null,
-    @SerializedName("DadataEnabled") val dadataEnabled: Boolean = true
+    @SerializedName("DadataEnabled") val dadataEnabled: Boolean = true,
+    @SerializedName("GeocodingProvider") val geocodingProvider: GeocodingProvider? = null,
+    @SerializedName("YandexApiKey") val yandexApiKey: String? = null
 ) {
+    fun effectiveGeocodingProvider() = geocodingProvider ?: if (dadataEnabled) GeocodingProvider.Dadata else GeocodingProvider.None
+    fun geocodingEnabled() = effectiveGeocodingProvider() != GeocodingProvider.None
     fun effectiveToken(environmentToken: String?): String? =
         botToken?.takeIf { it.isNotBlank() } ?: environmentToken?.takeIf { it.isNotBlank() }
 }
@@ -48,6 +52,7 @@ data class ChatItem(
 )
 
 enum class ChatItemType { Text, Button, Link, Address }
+enum class GeocodingProvider { Dadata, Yandex, None }
 
 object MaxBotConfigLoader {
     private val gson = GsonBuilder().setStrictness(Strictness.STRICT).setPrettyPrinting().create()
@@ -59,7 +64,7 @@ object MaxBotConfigLoader {
     fun parse(json: String): MaxBotConfig {
         // Explicit parsing prevents Gson from bypassing Kotlin's non-null constructor contracts.
         val root = gson.fromJson(json, JsonElement::class.java).obj("config")
-        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey", "DadataEnabled", "City", "YooKassaShopId", "YooKassaSecretKey", "YooKassaReturnUrl", "YooKassaVatCode", "YooKassaTaxSystemCode")
+        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey", "DadataEnabled", "GeocodingProvider", "YandexApiKey", "City", "YooKassaShopId", "YooKassaSecretKey", "YooKassaReturnUrl", "YooKassaVatCode", "YooKassaTaxSystemCode")
         val services = if (!root.has("Services")) emptyList() else root.array("Services").mapIndexed { index, element ->
             val service = element.obj("Services[$index]")
             service.only("Id", "Name", "Price")
@@ -81,7 +86,9 @@ object MaxBotConfigLoader {
             root.optionalString("DadataApiKey"), root.optionalString("DadataSecretKey"), root.optionalString("City") ?: "",
             root.optionalString("YooKassaShopId"), root.optionalString("YooKassaSecretKey"), root.optionalString("YooKassaReturnUrl"),
             root.optionalInt("YooKassaVatCode") ?: 1, root.optionalInt("YooKassaTaxSystemCode"),
-            if (root.has("DadataEnabled")) root.boolean("DadataEnabled") else true).also(::validate)
+            if (root.has("DadataEnabled")) root.boolean("DadataEnabled") else true,
+            root.optionalString("GeocodingProvider")?.let { name -> GeocodingProvider.entries.find { it.name == name }
+                ?: throw IllegalArgumentException("Неизвестный сервис геокодирования: $name") }, root.optionalString("YandexApiKey")).also(::validate)
     }
 
     fun validate(config: MaxBotConfig) {
@@ -95,7 +102,7 @@ object MaxBotConfigLoader {
             val uri = runCatching { URI(config.yooKassaReturnUrl) }.getOrNull()
             require(uri?.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Укажите полный HTTPS-адрес возврата после оплаты." }
         }
-        listOf("API-ключ DaData" to config.dadataApiKey, "Секретный ключ DaData" to config.dadataSecretKey).forEach { (name, value) ->
+        listOf("API-ключ DaData" to config.dadataApiKey, "Секретный ключ DaData" to config.dadataSecretKey, "API-ключ Яндекса" to config.yandexApiKey).forEach { (name, value) ->
             require(value.isNullOrEmpty() || value.none { it.isWhitespace() || it.isISOControl() }) { "$name не должен содержать пробелы или переносы строк." }
         }
         require(config.botToken.isNullOrEmpty() || config.botToken.none { it.isWhitespace() || it.isISOControl() }) {

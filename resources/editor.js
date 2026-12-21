@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const editorSid = new URLSearchParams(window.location.search).get('sid') || '';
-const state = { config: null, selected: null, preview: null, previewService: null, previewAddress: null, previewAddressBusy: false, version: null, csrf: null, dirty: false, busy: false };
+const state = { config: null, selected: null, preview: null, previewService: null, previewAddress: null, previewAddressBusy: false, previewAddressManual: false, version: null, csrf: null, dirty: false, busy: false };
 let actionModes = new WeakMap();
 let previewRequestVersion = 0;
 let registrationTimer;
@@ -37,10 +37,10 @@ function notice(text, kind = '') {
 
 function setBusy(busy) {
     state.busy = busy;
-    $('dadata-enabled').disabled = busy || !state.config;
+    $('geocoding-provider').disabled = busy || !state.config;
     $('bot-token').disabled = busy || !state.config;
     $('toggle-token').disabled = busy || !state.config;
-    for (const id of ['dadata-api-key', 'dadata-secret-key', 'toggle-dadata-api-key', 'toggle-dadata-secret-key']) $(id).disabled = busy || !state.config;
+    for (const id of ['dadata-api-key', 'dadata-secret-key', 'toggle-dadata-api-key', 'toggle-dadata-secret-key', 'yandex-api-key', 'toggle-yandex-api-key']) $(id).disabled = busy || !state.config;
     for (const [id] of extraSettings) $(id).disabled = busy || !state.config;
     for (const id of ['toggle-yookassa-secret-key', 'yookassa-vat-code', 'yookassa-tax-system']) $(id).disabled = busy || !state.config;
     $('services-editor').inert = busy || !state.config;
@@ -59,7 +59,12 @@ function updateSaveState() {
 }
 
 function steps() { return state.config?.Steps || []; }
-function dadataEnabled() { return state.config?.DadataEnabled !== false; }
+function geocodingProvider() { return state.config?.GeocodingProvider || (state.config?.DadataEnabled === false ? 'None' : 'Dadata'); }
+function geocodingEnabled() { return geocodingProvider() !== 'None'; }
+function renderGeocodingSettings() {
+    $('dadata-credentials').hidden = geocodingProvider() !== 'Dadata';
+    $('yandex-credentials').hidden = geocodingProvider() !== 'Yandex';
+}
 function services() { return state.config?.Services || []; }
 function hasValue(value) { return value !== undefined && value !== null; }
 function actionMode(item) { return actionModes.get(item) || (hasValue(item.ServiceId) ? 'service' : hasValue(item.NextStepId) ? 'step' : 'none'); }
@@ -245,7 +250,7 @@ function renderItem(step, item, index) {
     content.value = item.Content;
     const body = node('div', { class: 'item-body' }, field('Тип элемента', typeSelect),
         field(item.Type === 'Address' ? 'Приглашение ввести адрес' : isPrompt ? 'Сообщение бота' : 'Надпись на кнопке', content));
-    if (item.Type === 'Address') body.append(node('p', { class: 'panel-hint' }, 'Бот обработает ответ через DaData и покажет кнопки «Подтвердить» и «Ввести заново». Действие ниже выполнится только после подтверждения.'));
+    if (item.Type === 'Address') body.append(node('p', { class: 'panel-hint' }, 'Бот проверит адрес выбранным геокодером и покажет кнопки «Подтвердить» и «Ввести заново». Действие ниже выполнится только после подтверждения.'));
     if (item.Type === 'Link') {
         const url = node('input', { id: `url-${index}`, type: 'url', placeholder: 'https://example.ru',
             oninput: event => { item.Url = event.target.value; changed(); } });
@@ -337,15 +342,15 @@ function renderPreview() {
             button('Ввести заново', () => { state.previewAddress = null; renderPreview(); $('preview-text').focus(); }, 'preview-button')));
         $('preview-text').disabled = $('preview-send').disabled = true;
         $('preview-text').placeholder = pending.confirmed ? 'Адрес подтверждён' : 'Подтвердите адрес или введите заново';
-        $('preview-caption').textContent = 'Предпросмотр · Адрес обработан DaData, сообщения в MAX не отправлены';
+        $('preview-caption').textContent = 'Предпросмотр · Адрес обработан выбранным геокодером, сообщения в MAX не отправлены';
         return;
     }
     const service = services().find(candidate => candidate.Id === state.previewService);
     if (service) {
-        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\n${dadataEnabled() ? 'Введите адрес вручную или укажите местоположение.' : 'Укажите местоположение с помощью кнопки ниже.'}\n\nВ боте далее: подтверждение адреса → email → телефон → ссылка на оплату.`),
+        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\n${geocodingEnabled() ? 'Введите адрес вручную или укажите местоположение.' : 'Укажите местоположение с помощью кнопки ниже.'}\n\nВ боте далее: подтверждение адреса → email → телефон → ссылка на оплату.`),
             node('div', { class: 'preview-buttons' },
-                dadataEnabled() ? button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button') : null,
-                button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот покажет отправленную точку для подтверждения и сохранит её координаты без обращения к DaData.'), 'preview-button'),
+                geocodingEnabled() ? button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button') : null,
+                button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот попытается определить адрес выбранным геокодером и сохранит исходные координаты точки.'), 'preview-button'),
                 button('Заказать еще раз', () => {
                 state.previewService = null;
                 state.previewAddress = null;
@@ -358,12 +363,12 @@ function renderPreview() {
         return;
     }
     if (!step) return;
-    const texts = step.Items.filter(item => item.Type === 'Text' || item.Type === 'Address').map(item => item.Type === 'Address' && !dadataEnabled() ? 'Укажите местоположение с помощью кнопки ниже.' : item.Content).filter(Boolean);
+    const texts = step.Items.filter(item => item.Type === 'Text' || item.Type === 'Address').map(item => item.Type === 'Address' && !geocodingEnabled() ? 'Укажите местоположение с помощью кнопки ниже.' : item.Content).filter(Boolean);
     if (texts.length) container.append(node('div', { class: 'message-bubble' }, texts.join('\n\n'), node('span', { class: 'message-time' }, '12:00')));
     const rows = step.Items.filter(item => item.Type === 'Button' || item.Type === 'Link');
     const buttons = node('div', { class: 'preview-buttons' });
-    if (step.Items.some(item => item.Type === 'Address')) buttons.append(
-        ...(dadataEnabled() ? [button('Ввести адрес', () => $('preview-text').focus(), 'preview-button')] : []),
+    if (step.Items.some(item => item.Type === 'Address') && !state.previewAddressManual) buttons.append(
+        ...(geocodingEnabled() ? [button('Ввести адрес', () => { state.previewAddressManual = true; renderPreview(); $('preview-text').focus(); }, 'preview-button')] : []),
         button('Указать место', () => previewNotice('В MAX откроется штатный запрос геолокации. Здесь можно проверить адрес, введя его текстом.'), 'preview-button'));
     rows.forEach(item => buttons.append(button(`${item.Content || 'Новая кнопка'}${item.Type === 'Link' ? ' ↗' : ''}`, () => {
         if (item.Type === 'Link') {
@@ -375,14 +380,15 @@ function renderPreview() {
     container.append(buttons);
     if (!texts.length && !rows.length) container.append(node('div', { class: 'preview-empty' }, 'Добавьте текст или кнопку, чтобы увидеть сообщение бота.'));
     const isAddress = step.Items.some(item => item.Type === 'Address');
-    const acceptsText = (isAddress && dadataEnabled()) || step.Items.some(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
+    const acceptsText = (isAddress && geocodingEnabled()) || step.Items.some(item => item.Type === 'Text' && (hasValue(item.NextStepId) || hasValue(item.ServiceId)));
     $('preview-text').disabled = !acceptsText || state.previewAddressBusy;
     $('preview-send').disabled = !acceptsText || state.previewAddressBusy;
-    $('preview-text').placeholder = state.previewAddressBusy ? 'Проверяем адрес…' : isAddress && !dadataEnabled() ? 'Только отправка местоположения в MAX' : isAddress ? 'Введите адрес для проверки…' : acceptsText ? 'Введите ответ для проверки…' : 'На этом шаге бот не ждёт текст';
-    $('preview-caption').textContent = isAddress ? (dadataEnabled() ? 'Проверка использует платный API DaData · Без отправки в MAX' : 'Только геолокация · DaData отключена') : `Шаг ${steps().indexOf(step) + 1} из ${steps().length} · Демонстрация без отправки в MAX`;
+    $('preview-text').placeholder = state.previewAddressBusy ? 'Проверяем адрес…' : isAddress && !geocodingEnabled() ? 'Только отправка местоположения в MAX' : isAddress ? 'Введите адрес для проверки…' : acceptsText ? 'Введите ответ для проверки…' : 'На этом шаге бот не ждёт текст';
+    $('preview-caption').textContent = isAddress ? (geocodingEnabled() ? 'Проверка использует API выбранного геокодера · Без отправки в MAX' : 'Только геолокация · Геокодирование отключено') : `Шаг ${steps().indexOf(step) + 1} из ${steps().length} · Демонстрация без отправки в MAX`;
 }
 
 function applyPreviewAction(action) {
+    state.previewAddressManual = false;
     previewRequestVersion++;
     state.previewAddressBusy = false;
     state.previewAddress = null;
@@ -392,9 +398,9 @@ function applyPreviewAction(action) {
 }
 
 async function checkPreviewAddress(step, input) {
-    if (!dadataEnabled()) { previewNotice('DaData отключена. Доступна только отправка местоположения в MAX.'); return; }
-    if (!state.config.DadataApiKey || !state.config.DadataSecretKey) {
-        previewNotice('Заполните API-ключ и секретный ключ DaData в настройках.');
+    if (!geocodingEnabled()) { previewNotice('Геокодирование отключено. Доступна только отправка местоположения в MAX.'); return; }
+    if ((geocodingProvider() === 'Dadata' && (!state.config.DadataApiKey || !state.config.DadataSecretKey)) || (geocodingProvider() === 'Yandex' && !state.config.YandexApiKey)) {
+        previewNotice('Заполните ключи выбранного геокодера в настройках.');
         return;
     }
     if (input.length > 300) { previewNotice('Введите адрес длиной до 300 символов.'); return; }
@@ -405,7 +411,7 @@ async function checkPreviewAddress(step, input) {
     try {
         const response = await fetch('/api/address/normalize', {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Editor-Sid': editorSid, 'X-CSRF-Token': state.csrf },
-            body: JSON.stringify({ Address: input, DadataApiKey: state.config.DadataApiKey, DadataSecretKey: state.config.DadataSecretKey, City: state.config.City || '' }),
+            body: JSON.stringify({ Address: input, GeocodingProvider: geocodingProvider(), YandexApiKey: state.config.YandexApiKey, DadataApiKey: state.config.DadataApiKey, DadataSecretKey: state.config.DadataSecretKey, City: state.config.City || '' }),
             signal: AbortSignal.timeout(12000)
         });
         const data = await response.json();
@@ -414,8 +420,9 @@ async function checkPreviewAddress(step, input) {
         if (data.matched) {
             state.previewAddress = { ...data.address, stepId: step.Id, confirmed: false };
             $('preview-text').value = '';
-        } else error = 'Адрес не распознан. Укажите город, улицу и дом и введите адрес заново.';
+        } else { state.previewAddressManual = false; error = 'Адрес не распознан. Введите адрес заново или укажите точку в MAX.'; }
     } catch (failure) {
+        state.previewAddressManual = false;
         error = failure.name === 'TimeoutError' ? 'Проверка адреса заняла слишком много времени. Попробуйте позже.' : failure.message;
     } finally {
         if (requestVersion === previewRequestVersion) {
@@ -452,8 +459,8 @@ function validationError() {
         try { const url = new URL(state.config.YooKassaReturnUrl); valid = url.protocol === 'https:' && !url.username; } catch { /* Field error below. */ }
         if (!valid) return { message: 'Укажите полный HTTPS-адрес возврата после оплаты.', fieldId: 'yookassa-return-url' };
     }
-    for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey']]) {
-        if (/\s|[\x00-\x1f\x7f]/u.test(state.config[key] || '')) return { message: 'Ключи DaData не должны содержать пробелы или переносы строк.', fieldId };
+    for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey'], ['yandex-api-key', 'YandexApiKey']]) {
+        if (/\s|[\x00-\x1f\x7f]/u.test(state.config[key] || '')) return { message: 'Ключи геокодеров не должны содержать пробелы или переносы строк.', fieldId };
     }
     if (/\s|[\x00-\x1f\x7f]/u.test(state.config.BotToken || '')) {
         return { message: 'Токен бота не должен содержать пробелы или переносы строк.', fieldId: 'bot-token' };
@@ -497,8 +504,10 @@ async function fetchConfig() {
 }
 
 function acceptConfig(data) {
+    state.previewAddressManual = false;
     state.config = data.config;
-    $('dadata-enabled').checked = dadataEnabled();
+    $('geocoding-provider').value = geocodingProvider();
+    renderGeocodingSettings();
     for (const [fieldId, key] of extraSettings) $(fieldId).value = state.config[key] || '';
     $('yookassa-vat-code').value = String(state.config.YooKassaVatCode || 1);
     $('yookassa-tax-system').value = state.config.YooKassaTaxSystemCode == null ? '' : String(state.config.YooKassaTaxSystemCode);
@@ -510,7 +519,7 @@ function acceptConfig(data) {
     actionModes = new WeakMap();
     state.previewService = null;
     state.previewAddress = null;
-    for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey']]) {
+    for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey'], ['yandex-api-key', 'YandexApiKey']]) {
         $(fieldId).value = state.config[key] || '';
         $(fieldId).type = 'password';
         $(`toggle-${fieldId}`).textContent = 'Показать';
@@ -615,7 +624,7 @@ $('toggle-token').addEventListener('click', () => {
     $('toggle-token').textContent = show ? 'Скрыть' : 'Показать';
     $('toggle-token').setAttribute('aria-pressed', String(show));
 });
-for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey']]) {
+for (const [fieldId, key] of [['dadata-api-key', 'DadataApiKey'], ['dadata-secret-key', 'DadataSecretKey'], ['yandex-api-key', 'YandexApiKey']]) {
     $(fieldId).addEventListener('input', event => {
         state.config[key] = event.target.value.trim();
         state.dirty = true;
@@ -638,8 +647,11 @@ $('toggle-yookassa-secret-key').addEventListener('click', () => {
     const show = $('yookassa-secret-key').type === 'password'; $('yookassa-secret-key').type = show ? 'text' : 'password';
     $('toggle-yookassa-secret-key').textContent = show ? 'Скрыть' : 'Показать'; $('toggle-yookassa-secret-key').setAttribute('aria-pressed', String(show));
 });
-$('dadata-enabled').addEventListener('change', event => {
-    state.config.DadataEnabled = event.target.checked;
+$('geocoding-provider').addEventListener('change', event => {
+    state.previewAddressManual = false;
+    state.config.GeocodingProvider = event.target.value;
+    state.config.DadataEnabled = event.target.value !== 'None';
+    renderGeocodingSettings();
     state.dirty = true;
     previewRequestVersion++;
     state.previewAddress = null;
@@ -649,7 +661,7 @@ $('dadata-enabled').addEventListener('change', event => {
 });
 $('add-service').addEventListener('click', addService);
 $('save').addEventListener('click', save);
-$('reset-preview').addEventListener('click', () => { previewRequestVersion++; state.previewAddressBusy = false; state.previewAddress = null; state.previewService = null; state.preview = steps()[0].Id; renderPreview(); });
+$('reset-preview').addEventListener('click', () => { previewRequestVersion++; state.previewAddressManual = false; state.previewAddressBusy = false; state.previewAddress = null; state.previewService = null; state.preview = steps()[0].Id; renderPreview(); });
 $('preview-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (!$('preview-text').value.trim() || state.previewAddressBusy) return;

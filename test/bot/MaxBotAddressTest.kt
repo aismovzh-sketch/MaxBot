@@ -18,6 +18,26 @@ class StubAddressNormalizer(var result: FormattedAddress? = FormattedAddress("г
 }
 
 class MaxBotAddressTest {
+    @Test fun `manual entry hides location and a missed address keeps its step with both retry options`() {
+        val steps = config().steps
+        val bot = MaxBot(config().copy(steps = listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Button, "Адрес", nextStepId = 10)))) + steps), api, normalizer)
+        bot.handle(start()); bot.handle(click("open-address", payload(api.messages.last().second)))
+        bot.handle(click("manual", payload(api.answers.last().first!!)))
+        assertTrue(api.answers.last().first!!.getAsJsonArray("attachments").isEmpty)
+        normalizer.result = null
+        bot.handle(input("bad-address", "абракадабра"))
+        val failed = api.messages.last().second
+        assertTrue(failed.get("text").asString.contains("Введите адрес заново"))
+        assertEquals("Ввести адрес заново", buttons(failed)[0].asJsonArray[0].asJsonObject.get("text").asString)
+        assertEquals("request_geo_location", buttons(failed)[1].asJsonArray[0].asJsonObject.get("type").asString)
+        bot.handle(click("manual-again", payload(failed)))
+        assertTrue(api.answers.last().first!!.getAsJsonArray("attachments").isEmpty)
+        bot.handle(input("bad-again", "???"))
+        bot.handle(location("geo-after-error", 56.123, 69.456))
+        bot.handle(click("confirm-after-error", payload(api.messages.last().second)))
+        assertEquals("Следующий шаг", api.answers.last().first!!.get("text").asString)
+        assertEquals(56.123, bot.confirmedAddress(10, 20, 10)!!.latitude!!, 0.0)
+    }
     private val api = RecordingApi()
     private val normalizer = StubAddressNormalizer()
     private fun config(next: Int? = 20, serviceId: Int? = null) = MaxBotConfig(listOf(
@@ -42,7 +62,7 @@ class MaxBotAddressTest {
         assertEquals(0, normalizer.calls)
     }
 
-    @Test fun `location without text is accepted without looking up an address`() {
+    @Test fun `location resolves an address once and preserves the original coordinates`() {
         var calls = 0
         val geoNormalizer = object : AddressNormalizer {
             override fun normalize(address: String): FormattedAddress? = throw AssertionError("Not text")
@@ -59,11 +79,12 @@ class MaxBotAddressTest {
         assertEquals("request_geo_location", request.get("type").asString); assertFalse(request.get("quick").asBoolean)
         val update = location("geo", 55.761, 37.611)
         bot.handle(update); bot.handle(update)
-        assertEquals(0, calls)
+        assertEquals(1, calls)
         assertNull(bot.confirmedAddress(10, 20, 10))
         bot.handle(click("confirm", payload(api.messages.last().second)))
         assertEquals("Следующий шаг", api.answers.last().first!!.get("text").asString)
         assertEquals(55.761, bot.confirmedAddress(10, 20, 10)!!.latitude!!, 0.00001)
+        assertEquals("г Москва, ул Тверская, д 10", bot.confirmedAddress(10, 20, 10)!!.formatted)
         assertTrue(bot.confirmedAddress(10, 20, 10)!!.fromLocation)
     }
 

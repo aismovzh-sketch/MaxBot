@@ -59,9 +59,9 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         val draft = store.current(chatId, userId) ?: return null
         return when (draft.stage) {
             "ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM" -> {
-                if (!config.dadataEnabled) throw RestartConversation("Ввод адреса текстом отключён. Укажите местоположение кнопкой бота.")
+                if (!config.geocodingEnabled()) throw RestartConversation("Ввод адреса текстом отключён. Укажите местоположение кнопкой бота.")
                 if (text.isBlank() || text.length > 300) throw RestartConversation("Адрес должен содержать от 1 до 300 символов.")
-                if (normalizer == null) throw RestartConversation("Для проверки текстового адреса укажите ключи DaData. Можно использовать местоположение.")
+                if (normalizer == null) return addressRetry(draft, eventKey, "Проверка адреса недоступна. Укажите ключи выбранного геокодера в настройках.")
                 resolveAddress(draft, eventKey) { normalizer.normalize(text) }
             }
             "EMAIL" -> {
@@ -90,17 +90,17 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         replay(eventKey, chatId, userId)?.let { return it }
         val draft = store.current(chatId, userId) ?: return null
         if (draft.stage !in setOf("ADDRESS_CHOICE", "ADDRESS", "ADDRESS_CONFIRM")) throw RestartConversation("На этом шаге местоположение не ожидается.")
-        return resolveAddress(draft, eventKey) { point.asAddress() }
+        return resolveAddress(draft, eventKey) { bot.locationAddress(point, if (config.geocodingEnabled()) normalizer else null) }
     }
 
     private fun resolveAddress(draft: CheckoutDraft, key: String, lookup: () -> FormattedAddress?): JsonObject {
         val address = try { lookup() } catch (_: IOException) {
-            throw RestartConversation("Не удалось проверить адрес.")
+            return addressRetry(draft, key, "Не удалось проверить адрес.")
         }
         if (address?.latitude == null || address.longitude == null || !address.latitude.isFinite() || !address.longitude.isFinite() ||
             address.latitude !in -90.0..90.0 || address.longitude !in -180.0..180.0 || (address.coordinateQuality != null && address.coordinateQuality !in 0..4)) {
             val place = config.city.trim().takeIf { it.isNotEmpty() }?.let { " в городе $it" }.orEmpty()
-            throw RestartConversation("Не удалось определить адрес с координатами$place.")
+            return addressRetry(draft, key, "Не удалось распознать адрес с координатами$place.")
         }
         val next = draft.copy(stage = "ADDRESS_CONFIRM", address = address, nonce = nonce())
         val heading = addressConfirmationHeading(address)
@@ -108,8 +108,13 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             callback("Подтвердить", next, "confirm"), callback("Ввести заново", next, "address"))).withAddressLocation(address))
     }
 
-    private fun addressButtons(draft: CheckoutDraft): List<Map<String, Any>> = buildList {
-        if (config.dadataEnabled) add(callback("Ввести адрес", draft, "manual"))
+    private fun addressRetry(draft: CheckoutDraft, key: String, explanation: String): JsonObject {
+        val next = draft.copy(stage = "ADDRESS_CHOICE", address = null, nonce = nonce())
+        return commit(next, key, message("$explanation\n\nВведите адрес заново или укажите точку на карте.", addressButtons(next, retry = true)))
+    }
+
+    private fun addressButtons(draft: CheckoutDraft, retry: Boolean = false): List<Map<String, Any>> = buildList {
+        if (config.geocodingEnabled()) add(callback(if (retry) "Ввести адрес заново" else "Ввести адрес", draft, "manual"))
         add(requestLocationButton())
     }
 
@@ -125,7 +130,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 if (draft.email.isBlank() || draft.phone.isBlank()) throw RestartConversation("В прошлом заказе отсутствуют контакты. Оформите заказ из главного меню.")
                 createPayment(draft.copy(stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
             }
-            parts[1] == "manual" && config.dadataEnabled && draft.stage in setOf("ADDRESS_CHOICE", "ADDRESS") -> {
+            parts[1] == "manual" && config.geocodingEnabled() && draft.stage in setOf("ADDRESS_CHOICE", "ADDRESS") -> {
                 val next = draft.copy(stage = "ADDRESS", address = null, nonce = nonce())
                 commit(next, eventKey, prompt(next))
             }
@@ -275,12 +280,12 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     private fun prompt(draft: CheckoutDraft): JsonObject = when (draft.stage) {
         "REORDER_CONFIRM" -> message("Повторить последнюю услугу на тот же адрес?\n\nУслуга: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\nАдрес: ${draft.address!!.formatted}\nТелефон: ${draft.phone}\nEmail для чека: ${draft.email}\n\n${if (draft.address.needsReview || (draft.address.coordinateQuality ?: 0) > 0) addressConfirmationHeading(draft.address) + "\n\n" else ""}После подтверждения перейдём к оплате.",
             listOf(callback("Да, заказать снова", draft, "repeat"), callback("Обычный выбор", draft, "menu"))).withAddressLocation(draft.address)
-        "ADDRESS_CHOICE" -> message("Вы выбрали: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\n\n${if (config.dadataEnabled) "Введите адрес вручную или укажите местоположение. Как вам удобнее?" else "Укажите местоположение с помощью кнопки ниже."}", addressButtons(draft))
+        "ADDRESS_CHOICE" -> message("Вы выбрали: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\n\n${if (config.geocodingEnabled()) "Введите адрес вручную или укажите местоположение. Как вам удобнее?" else "Укажите местоположение с помощью кнопки ниже."}", addressButtons(draft))
         "ADDRESS" -> message(when {
-            !config.dadataEnabled -> "Укажите местоположение с помощью кнопки ниже."
+            !config.geocodingEnabled() -> "Укажите местоположение с помощью кнопки ниже."
             config.city.isBlank() -> "Введите адрес: город, улицу и дом."
             else -> "Введите адрес: улицу и дом. Город ${config.city.trim()} добавится автоматически, если вы его не указали."
-        }, listOf(requestLocationButton()))
+        })
         "EMAIL" -> message("Адрес подтверждён: ${draft.address!!.formatted}\n\nВведите email для получения чека.")
         "PHONE" -> message("Введите номер телефона для связи, например +7 999 123-45-67.")
         "PAID" -> message("${if (draft.paymentId?.startsWith("demo-") == true) "Заказ считается оплаченным (касса не настроена)." else "Оплата получена."} Заказ «${draft.serviceName.take(500)}» взят в работу.", listOf(callback("Заказать еще раз", draft, "again")))

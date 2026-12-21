@@ -41,6 +41,7 @@ class WebService(
     private val validateConfig: (MaxBotConfig) -> Unit = {},
     private val orders: OrderApplication? = null,
     private val addressNormalizerFactory: (String, String) -> AddressNormalizer = { key, secret -> DadataClient(key, secret) },
+    private val yandexNormalizerFactory: (String) -> AddressNormalizer = { bot.YandexGeocoder(it) },
     private val webhookFactory: (MaxBotConfig) -> MaxWebhook? = { null }
 ) : AutoCloseable {
     init {
@@ -167,22 +168,31 @@ class WebService(
                         requireEditorAccess(exchange)
                         if (exchange.requestMethod != "POST") { methodNotAllowed(exchange, "POST"); return }
                         checkWriteHeaders(exchange)
-                        if (!snapshot.config.dadataEnabled) throw ApiError(409, "Использование DaData отключено. Чтобы проверять текстовые адреса, включите DaData и сохраните настройки.")
+                        if (!snapshot.config.geocodingEnabled()) throw ApiError(409, "Геокодирование отключено. Выберите сервис и сохраните настройки.")
                         val bytes = exchange.requestBody.readNBytes(8193)
                         if (bytes.size > 8192) throw ApiError(413, "Слишком большой запрос проверки адреса.")
                         val input = gson.fromJson(bytes.toString(Charsets.UTF_8), JsonObject::class.java)
                         require(input != null) { "Пустой запрос проверки адреса." }
                         val address = input.requiredString("Address").trim()
-                        val key = input.requiredString("DadataApiKey")
-                        val secret = input.requiredString("DadataSecretKey")
                         require(address.isNotEmpty() && address.length <= 300) { "Введите адрес длиной от 1 до 300 символов." }
-                        require(listOf(key, secret).all { it.isNotBlank() && it.none { char -> char.isWhitespace() || char.isISOControl() } }) { "Укажите API-ключ и секретный ключ DaData в настройках." }
+                        val provider = if (input.has("GeocodingProvider")) {
+                            val name = input.requiredString("GeocodingProvider")
+                            bot.GeocodingProvider.entries.find { it.name == name } ?: throw ApiError(400, "Неизвестный геокодер.")
+                        } else snapshot.config.effectiveGeocodingProvider()
+                        fun key(name: String): String = input.requiredString(name).also { value ->
+                            require(value.isNotBlank() && value.none { it.isWhitespace() || it.isISOControl() }) { "Укажите ключи выбранного геокодера в настройках." }
+                        }
                         try {
+                            val normalizer = when (provider) {
+                                bot.GeocodingProvider.Dadata -> addressNormalizerFactory(key("DadataApiKey"), key("DadataSecretKey"))
+                                bot.GeocodingProvider.Yandex -> yandexNormalizerFactory(key("YandexApiKey"))
+                                bot.GeocodingProvider.None -> throw ApiError(409, "Геокодирование отключено.")
+                            }
                             val city = input.get("City")?.takeUnless { it.isJsonNull }?.asString ?: ""
-                            val formatted = bot.CityAddressNormalizer(addressNormalizerFactory(key, secret), city).normalize(address)
+                            val formatted = bot.CityAddressNormalizer(normalizer, city).normalize(address)
                             json(exchange, 200, mapOf("matched" to (formatted != null), "address" to formatted))
                         } catch (_: IOException) {
-                            throw ApiError(502, "DaData не смогла обработать запрос. Проверьте ключи, баланс и соединение; попробуйте позже.")
+                            throw ApiError(502, "Геокодер не смог обработать запрос. Проверьте ключи, баланс и соединение; попробуйте позже.")
                         } catch (_: InterruptedException) {
                             Thread.currentThread().interrupt()
                             throw ApiError(503, "Проверка адреса прервана. Попробуйте позже.")

@@ -2,7 +2,7 @@ import bot.MaxApiClient
 import bot.MaxBot
 import bot.MaxWebhook
 import bot.WebhookSecret
-import bot.DadataClient
+import bot.Geocoders
 import java.nio.file.Path
 import web.WebService
 import orders.OrderApplication
@@ -30,7 +30,7 @@ fun main() {
             val registration: (() -> Unit)? = if (MAX_WEBHOOK_URL.isBlank()) null else {
                 { api.registerWebhook(MAX_WEBHOOK_URL, secret) }
             }
-            MaxWebhook(MaxBot(config, api, DadataClient.fromConfig(config), orders.checkout), secret, registration)
+            MaxWebhook(MaxBot(config, api, Geocoders.fromConfig(config), orders.checkout), secret, registration)
         }
     }
     Runtime.getRuntime().addShutdownHook(Thread { service.close(); orders.close() })
