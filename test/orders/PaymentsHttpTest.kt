@@ -64,7 +64,7 @@ class PaymentsHttpTest {
         val sid = "orders-test-sid-0123456789-abcdefghijk"
         val web = WebService(path, editorSid = sid, port = 0, orders = orders)
         val draft = CheckoutDraft(chatId = 10, userId = 20, serviceName = "Уборка", price = "50.00", stage = "PAID",
-            address = FormattedAddress("Москва, дом 1", latitude = 55.76, longitude = 37.61), email = "a@example.ru", phone = "+79991234567", serviceDate = "2026-12-20")
+            address = FormattedAddress("Москва, дом 1", latitude = 55.76, longitude = 37.61), email = "a@example.ru", phone = "+79991234567")
         orders.store.save(draft)
         orders.store.recordPaid(draft, "paid-1", JsonObject())
         try {
@@ -76,16 +76,44 @@ class PaymentsHttpTest {
             }
             assertEquals(403, get("/orders").statusCode())
             assertEquals(200, get("/orders?sid=$sid").statusCode())
-            assertEquals(403, get("/api/orders?date=2026-12-20").statusCode())
-            assertEquals(400, get("/api/orders?date=2026-12-20&date=2026-12-21", true).statusCode())
-            assertEquals(400, get("/api/orders?date=2026-02-31", true).statusCode())
-            val result = get("/api/orders?date=2026-12-20", true)
+            assertEquals(403, get("/api/orders?from=2020-01-01").statusCode())
+            assertEquals(400, get("/api/orders?from=2026-12-20&from=2026-12-21", true).statusCode())
+            assertEquals(400, get("/api/orders?from=2026-02-31", true).statusCode())
+            assertEquals(400, get("/api/orders?onlyUncompleted=invalid", true).statusCode())
+            val defaults = JsonParser.parseString(get("/api/orders", true).body()).asJsonObject
+            assertEquals(LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).minusDays(10).toString(), defaults.get("from").asString)
+            assertTrue(defaults.get("onlyUncompleted").asBoolean)
+            val result = get("/api/orders?from=2020-01-01", true)
             assertEquals(200, result.statusCode())
             val json = JsonParser.parseString(result.body()).asJsonObject
             assertEquals(1, json.getAsJsonArray("orders").size())
             assertTrue(json.get("navigatorUrl").asString.contains("lat_to=55.76"))
             assertTrue(json.get("navigatorUrl").asString.contains("lon_to=37.61"))
-            assertTrue(JsonParser.parseString(get("/api/orders?date=2026-12-21", true).body()).asJsonObject.getAsJsonArray("orders").isEmpty)
+            assertTrue(JsonParser.parseString(get("/api/orders?from=2030-01-01", true).body()).asJsonObject.getAsJsonArray("orders").isEmpty)
+            val record = json.getAsJsonArray("orders").single().asJsonObject
+            assertEquals("a@example.ru", record.get("Email").asString)
+            assertFalse(record.has("ServiceDate")); assertFalse(record.get("IsCompleted").asBoolean)
+            val id = record.get("Id").asLong
+            val csrf = json.get("csrfToken").asString
+            fun patch(body: String, authorized: Boolean = true, token: String? = csrf, origin: String? = null): Int {
+                val request = HttpRequest.newBuilder(URI("$base/api/orders")).header("Content-Type", "application/json")
+                if (authorized) request.header("X-Editor-Sid", sid)
+                if (token != null) request.header("X-CSRF-Token", token)
+                if (origin != null) request.header("Origin", origin)
+                return client.send(request.method("PATCH", HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString()).statusCode()
+            }
+            val complete = """{"Id":$id,"IsCompleted":true}"""
+            assertEquals(403, patch(complete, authorized = false))
+            assertEquals(403, patch(complete, token = null))
+            assertEquals(403, patch(complete, origin = "https://foreign.example"))
+            assertEquals(400, patch("""{"Id":$id,"IsCompleted":"true"}"""))
+            assertEquals(404, patch("""{"Id":999999,"IsCompleted":true}"""))
+            assertEquals(200, patch(complete, origin = base))
+            assertTrue(JsonParser.parseString(get("/api/orders?from=2020-01-01", true).body()).asJsonObject.getAsJsonArray("orders").isEmpty)
+            val all = JsonParser.parseString(get("/api/orders?from=2020-01-01&onlyUncompleted=false", true).body()).asJsonObject
+            assertTrue(all.getAsJsonArray("orders").single().asJsonObject.get("IsCompleted").asBoolean)
+            assertEquals(200, patch("""{"Id":$id,"IsCompleted":false}"""))
+            assertEquals(1, JsonParser.parseString(get("/api/orders?from=2020-01-01", true).body()).asJsonObject.getAsJsonArray("orders").size())
             assertEquals(200, get("/payment/return").statusCode())
             // Unrelated provider notifications are accepted without editor credentials.
             val callback = client.send(HttpRequest.newBuilder(URI("$base/yookassa/webhook"))
@@ -95,7 +123,7 @@ class PaymentsHttpTest {
     }
 
     @Test fun `navigator route includes intermediate stops in displayed order`() {
-        fun order(id: Long, lat: Double, lon: Double) = OrderRecord(id, "Услуга", "10.00", "+79991234567", "2026-12-20", "now", "Адрес", lat, lon, "a@b.ru", "p$id")
+        fun order(id: Long, lat: Double, lon: Double) = OrderRecord(id, "Услуга", "10.00", "+79991234567", "now", "Адрес", lat, lon, "a@b.ru", "p$id")
         val records = listOf(order(1, 55.1, 37.1), order(2, 55.2, 37.2), order(3, 55.3, 37.3))
         val route = NavigatorRoutes.navigator(records)!!
         assertTrue(route.contains("lat_via_0=55.1")); assertTrue(route.contains("lat_via_1=55.2"))
@@ -110,7 +138,7 @@ class PaymentsHttpTest {
         Files.writeString(path, MaxBotConfigLoader.serialize(config))
         val draft = CheckoutDraft(chatId = 10, userId = 20, serviceName = "Уборка", price = "50.00", stage = "AWAITING_PAYMENT",
             address = FormattedAddress("Москва, дом 1", latitude = 55.76, longitude = 37.61), email = "a@example.ru",
-            phone = "+79991234567", serviceDate = "2026-12-20", paymentId = "paid-1")
+            phone = "+79991234567", paymentId = "paid-1")
         var verified = 0; var offline = true
         val orders = OrderApplication(folder.resolve("orders.sqlite"), gatewayFactory = { object : PaymentGateway {
             override fun create(draft: CheckoutDraft): Payment = throw AssertionError("Webhook must not create payment")
@@ -127,11 +155,11 @@ class PaymentsHttpTest {
             fun notify(): Int = client.send(HttpRequest.newBuilder(URI("http://127.0.0.1:${web.boundPort}/yookassa/webhook"))
                 .POST(HttpRequest.BodyPublishers.ofString("""{"type":"notification","event":"payment.succeeded","object":{"id":"paid-1"}}"""))
                 .build(), HttpResponse.BodyHandlers.ofString()).statusCode()
-            assertEquals(502, notify()); assertTrue(orders.store.orders(LocalDate.parse("2026-12-20")).isEmpty())
+            assertEquals(502, notify()); assertTrue(orders.store.orders(LocalDate.parse("2020-01-01")).isEmpty())
             offline = false
             assertEquals(200, notify()); assertEquals(200, notify())
             assertEquals(2, verified)
-            assertEquals(1, orders.store.orders(LocalDate.parse("2026-12-20")).size)
+            assertEquals(1, orders.store.orders(LocalDate.parse("2020-01-01")).size)
             assertEquals(1, orders.store.notifications().size)
         } finally { web.close(); orders.close() }
     }

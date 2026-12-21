@@ -19,17 +19,13 @@ import java.math.RoundingMode
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.ResolverStyle
 import java.util.UUID
 
 class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     private val normalizer: AddressNormalizer?, private val payments: PaymentGateway?, private val api: BotApi?,
     private val clock: Clock = Clock.system(ZoneId.of("Europe/Moscow"))) {
     private val gson = Gson()
-    private val dateFormat = DateTimeFormatter.ofPattern("dd.MM.uuuu").withResolverStyle(ResolverStyle.STRICT)
 
     fun replay(key: String, chatId: Long, userId: Long) = store.response(key, chatId, userId)
     fun delivered(key: String) = store.delivered(key)
@@ -40,7 +36,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         replay(eventKey, chatId, userId)?.let { return it }
         val amount = runCatching { service.price.setScale(2, RoundingMode.UNNECESSARY) }.getOrNull()
         if (amount == null || amount.signum() <= 0) throw RestartConversation("Эту услугу пока нельзя заказать.")
-        val draft = CheckoutDraft(chatId = chatId, userId = userId, serviceName = service.name, price = amount.toPlainString(), serviceId = service.id)
+        val draft = CheckoutDraft(chatId = chatId, userId = userId, serviceName = service.name, price = amount.toPlainString(), serviceId = service.id, createdAt = clock.instant().toString())
         return commit(draft, eventKey, prompt(draft))
     }
 
@@ -52,7 +48,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         if (amount.signum() <= 0) return null
         val source = store.findByPayment(order.PaymentId)?.address
         val previous = CheckoutDraft(chatId = chatId, userId = userId, serviceName = service.name, price = amount.toPlainString(),
-            serviceId = service.id, stage = "REORDER_CONFIRM",
+            serviceId = service.id, stage = "REORDER_CONFIRM", email = order.Email, phone = order.Phone, createdAt = clock.instant().toString(),
             address = FormattedAddress(order.Address, latitude = order.AddressLatitude, longitude = order.AddressLongitude,
                 needsReview = source?.needsReview ?: false, coordinateQuality = source?.coordinateQuality, fromLocation = source?.fromLocation ?: false))
         return commit(previous, eventKey, prompt(previous))
@@ -81,16 +77,10 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 if (digits.length == 10) digits = "7$digits"
                 if (digits.length == 11 && digits.startsWith("8")) digits = "7" + digits.drop(1)
                 if (digits.length !in 10..15 || digits.startsWith("0")) throw RestartConversation("Не удалось распознать телефон.")
-                val next = draft.copy(phone = "+$digits", stage = "DATE", nonce = nonce())
-                commit(next, eventKey, prompt(next))
+                createPayment(draft.copy(phone = "+$digits", stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
             }
-            "DATE" -> {
-                val date = runCatching { LocalDate.parse(text.trim(), dateFormat) }.getOrElse {
-                    runCatching { LocalDate.parse(text.trim()) }.getOrNull()
-                }
-                if (date == null || date < LocalDate.now(clock)) throw RestartConversation("Дата должна быть не раньше сегодняшнего дня и иметь формат ДД.ММ.ГГГГ.")
-                createPayment(draft.copy(serviceDate = date.toString(), stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
-            }
+            // Resume drafts written by versions that still asked for a service date.
+            "DATE" -> createPayment(draft.copy(stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
             "PAYMENT_CREATING" -> createPayment(draft, eventKey)
             else -> throw RestartConversation("Для продолжения используйте кнопки бота.")
         }
@@ -132,8 +122,8 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         return when {
             parts[1] == "repeat" && draft.stage == "REORDER_CONFIRM" -> {
                 if (config.services.none { it.id == draft.serviceId }) throw RestartConversation("Эта услуга больше недоступна.")
-                val next = draft.copy(stage = "EMAIL", nonce = nonce())
-                commit(next, eventKey, prompt(next))
+                if (draft.email.isBlank() || draft.phone.isBlank()) throw RestartConversation("В прошлом заказе отсутствуют контакты. Оформите заказ из главного меню.")
+                createPayment(draft.copy(stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
             }
             parts[1] == "manual" && config.dadataEnabled && draft.stage in setOf("ADDRESS_CHOICE", "ADDRESS") -> {
                 val next = draft.copy(stage = "ADDRESS", address = null, nonce = nonce())
@@ -148,8 +138,10 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 commit(next, eventKey, prompt(next))
             }
             parts[1] == "pay" && draft.stage == "PAYMENT_CREATING" -> createPayment(draft, eventKey)
+            parts[1] == "pay" && draft.stage == "AWAITING_PAYMENT" -> commit(draft, eventKey, prompt(draft))
             parts[1] == "pay" && draft.stage == "CANCELED" -> createPayment(draft.copy(stage = "PAYMENT_CREATING",
-                paymentId = null, paymentUrl = null, paymentAttempt = nonce(), paymentCreatedAt = null, nonce = nonce()), eventKey)
+                paymentId = null, paymentUrl = null, paymentAttempt = nonce(), paymentCreatedAt = null,
+                paymentIssuedAt = null, paymentLastCheckedAt = null, paymentReminderSent = false, nonce = nonce()), eventKey)
             else -> null
         }
     }
@@ -186,7 +178,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             throw RestartConversation("Не удалось получить ссылку на оплату.")
         }
         require(payment.checkoutId == draft.id && payment.amount.toBigDecimal().compareTo(draft.price.toBigDecimal()) == 0 && payment.currency == "RUB") { "Payment details mismatch" }
-        val next = pending.copy(paymentId = payment.id, paymentUrl = payment.confirmationUrl,
+        val next = pending.copy(paymentId = payment.id, paymentUrl = payment.confirmationUrl, paymentIssuedAt = clock.instant().toString(),
             stage = if (payment.status == "canceled") "CANCELED" else "AWAITING_PAYMENT")
         store.save(next)
         if (payment.status == "succeeded" && payment.paid) recordPaid(next, payment)
@@ -209,15 +201,66 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         if (draft.stage == "PAID") return
         // The webhook body is untrusted: verify everything against authenticated YooKassa GET.
         val payment = requireNotNull(payments) { "Payment gateway not configured" }.get(id)
-        if (payment.id != id || payment.checkoutId != draft.id || payment.currency != "RUB" ||
-            payment.amount.toBigDecimal().compareTo(draft.price.toBigDecimal()) != 0) throw IllegalArgumentException("Payment mismatch")
+        verifyPayment(draft, id, payment)
         if (payment.status == "succeeded" && payment.paid) recordPaid(draft, payment)
-        else if (payment.status == "canceled") store.save(draft.copy(stage = "CANCELED", paymentId = id))
+        else if (payment.status == "canceled") unpaid(draft.copy(stage = "CANCELED", paymentId = id))
         else throw IOException("Payment status is not final; retry notification")
+    }
+    private fun verifyPayment(draft: CheckoutDraft, id: String, payment: Payment) {
+        require(payment.id == id && payment.checkoutId == draft.id && payment.currency == "RUB" &&
+            payment.amount.toBigDecimal().compareTo(draft.price.toBigDecimal()) == 0) { "Payment mismatch" }
+    }
+
+    /** Deadlines live in SQLite, so missed webhooks are also recovered after a restart. */
+    fun checkPendingPayments() {
+        val gateway = payments ?: return
+        for (candidate in store.pendingPayments()) {
+            try {
+                val checking = synchronized(this) {
+                    val draft = store.draft(candidate.id) ?: return@synchronized null
+                    if (draft.stage != "AWAITING_PAYMENT") return@synchronized null
+                    val issued = draft.paymentIssuedAt ?: draft.paymentCreatedAt ?: draft.createdAt
+                    if (Duration.between(Instant.parse(issued), clock.instant()) < Duration.ofMinutes(11)) return@synchronized null
+                    if (draft.paymentLastCheckedAt != null && Duration.between(Instant.parse(draft.paymentLastCheckedAt), clock.instant()) < Duration.ofMinutes(1)) return@synchronized null
+                    draft.copy(paymentLastCheckedAt = clock.instant().toString()).also { store.save(it) }
+                } ?: continue
+                val id = requireNotNull(checking.paymentId)
+                // Network I/O must not hold the conversation lock.
+                val payment = gateway.get(id)
+                synchronized(this) {
+                    val current = store.draft(checking.id) ?: return@synchronized
+                    if (current.stage != "AWAITING_PAYMENT" || current.paymentId != id) return@synchronized
+                    verifyPayment(current, id, payment)
+                    when {
+                        payment.status == "succeeded" && payment.paid -> recordPaid(current, payment)
+                        payment.status == "canceled" -> unpaid(current.copy(stage = "CANCELED"))
+                        payment.status in setOf("pending", "waiting_for_capture") -> unpaid(current)
+                        else -> throw IOException("Unknown payment status")
+                    }
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            } catch (_: Exception) {
+                // A failed check is not evidence that the payment was unsuccessful.
+                System.err.println("Payment status check will be retried.")
+            }
+        }
+    }
+
+    private fun unpaid(draft: CheckoutDraft) {
+        if (draft.paymentReminderSent && draft.stage != "CANCELED") { store.save(draft); return }
+        val next = draft.copy(paymentReminderSent = true)
+        val pay = if (next.stage == "AWAITING_PAYMENT" && next.paymentUrl != null)
+            mapOf("type" to "link", "text" to "Оплатить", "url" to next.paymentUrl) else callback("Оплатить", next, "pay")
+        val prefix = if (next.stage == "CANCELED") "canceled" else "unpaid"
+        store.saveWithNotification(next, "$prefix:${requireNotNull(draft.paymentId)}", message(
+            "Заказ «${draft.serviceName.take(500)}» не оплачен. Вы можете перейти к оплате или вернуться в главное меню.",
+            listOf(pay, callback("В главное меню", next, "menu"))))
     }
     private fun recordPaid(draft: CheckoutDraft, payment: Payment) {
         require(draft.stage in setOf("PAYMENT_CREATING", "AWAITING_PAYMENT", "PAID")) { "Checkout is incomplete" }
-        require(draft.email.isNotBlank() && draft.phone.isNotBlank() && draft.serviceDate.isNotBlank()) { "Checkout is incomplete" }
+        require(draft.email.isNotBlank() && draft.phone.isNotBlank()) { "Checkout is incomplete" }
         val paid = draft.copy(stage = "PAID", paymentId = payment.id)
         store.recordPaid(paid, payment.id, prompt(paid))
     }
@@ -230,7 +273,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     }
     private fun commit(draft: CheckoutDraft, key: String, body: JsonObject): JsonObject { store.transition(draft, key, body); return body }
     private fun prompt(draft: CheckoutDraft): JsonObject = when (draft.stage) {
-        "REORDER_CONFIRM" -> message("Повторить последнюю услугу на тот же адрес?\n\nУслуга: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\nАдрес: ${draft.address!!.formatted}\n\n${if (draft.address.needsReview || (draft.address.coordinateQuality ?: 0) > 0) addressConfirmationHeading(draft.address) + "\n\n" else ""}После подтверждения укажите контакты и новую дату.",
+        "REORDER_CONFIRM" -> message("Повторить последнюю услугу на тот же адрес?\n\nУслуга: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\nАдрес: ${draft.address!!.formatted}\nТелефон: ${draft.phone}\nEmail для чека: ${draft.email}\n\n${if (draft.address.needsReview || (draft.address.coordinateQuality ?: 0) > 0) addressConfirmationHeading(draft.address) + "\n\n" else ""}После подтверждения перейдём к оплате.",
             listOf(callback("Да, заказать снова", draft, "repeat"), callback("Обычный выбор", draft, "menu"))).withAddressLocation(draft.address)
         "ADDRESS_CHOICE" -> message("Вы выбрали: ${draft.serviceName.take(500)}\nСтоимость: ${draft.price} ₽\n\n${if (config.dadataEnabled) "Введите адрес вручную или укажите местоположение. Как вам удобнее?" else "Укажите местоположение с помощью кнопки ниже."}", addressButtons(draft))
         "ADDRESS" -> message(when {
@@ -240,10 +283,9 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         }, listOf(requestLocationButton()))
         "EMAIL" -> message("Адрес подтверждён: ${draft.address!!.formatted}\n\nВведите email для получения чека.")
         "PHONE" -> message("Введите номер телефона для связи, например +7 999 123-45-67.")
-        "DATE" -> message("Когда нужна услуга? Введите дату в формате ДД.ММ.ГГГГ.")
-        "PAID" -> message("${if (draft.paymentId?.startsWith("demo-") == true) "Заказ считается оплаченным (касса не настроена)." else "Оплата получена."} Заказ «${draft.serviceName.take(500)}» на ${draft.serviceDate} взят в работу.", listOf(callback("Заказать еще раз", draft, "again")))
+        "PAID" -> message("${if (draft.paymentId?.startsWith("demo-") == true) "Заказ считается оплаченным (касса не настроена)." else "Оплата получена."} Заказ «${draft.serviceName.take(500)}» взят в работу.", listOf(callback("Заказать еще раз", draft, "again")))
         "CANCELED" -> message("Платёж отменён. Можно получить новую ссылку на оплату.", listOf(callback("Оплатить заново", draft, "pay"), callback("Выбрать другую услугу", draft, "menu")))
-        "AWAITING_PAYMENT" -> message("Заказ: ${draft.serviceName.take(500)}\nАдрес: ${draft.address!!.formatted}\nДата: ${draft.serviceDate}\nК оплате: ${draft.price} ₽\n\nПосле оплаты придёт подтверждение.", buildList {
+        "AWAITING_PAYMENT" -> message("Заказ: ${draft.serviceName.take(500)}\nАдрес: ${draft.address!!.formatted}\nК оплате: ${draft.price} ₽\n\nПосле оплаты придёт подтверждение.", buildList {
             draft.paymentUrl?.let { add(mapOf("type" to "link", "text" to "Оплатить ${draft.price} ₽", "url" to it)) }
             add(callback("Выбрать другую услугу", draft, "menu"))
         })

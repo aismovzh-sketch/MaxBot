@@ -16,8 +16,11 @@ class OrderApplication(path: Path,
     val store = OrderStore(path)
     @Volatile var checkout: CheckoutService? = null
         private set
-    private val notifications = Executors.newSingleThreadScheduledExecutor()
+    private val notifications = Executors.newScheduledThreadPool(2)
     init {
+        notifications.scheduleWithFixedDelay({
+            try { checkout?.checkPendingPayments() } catch (_: Exception) { System.err.println("Payment checks will be retried.") }
+        }, 2, 10, TimeUnit.SECONDS)
         notifications.scheduleWithFixedDelay({
             try { checkout?.flushNotifications() } catch (_: Exception) { System.err.println("Order notification delivery will be retried.") }
         }, 2, 10, TimeUnit.SECONDS)

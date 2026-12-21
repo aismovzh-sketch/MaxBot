@@ -17,7 +17,6 @@ class AddressInputModesTest {
     private fun complete(checkout: CheckoutService, candidate: JsonObject) {
         checkout.callback(10, 20, button(candidate), "confirm")
         checkout.text(10, 20, "client@example.ru", "email"); checkout.text(10, 20, "+79991234567", "phone")
-        checkout.text(10, 20, LocalDate.now().plusDays(2).toString(), "date")
     }
 
     @Test fun `disabled dadata offers only location rejects text and old manual buttons but completes booking`() {
@@ -39,7 +38,7 @@ class AddressInputModesTest {
         val point = GeoPoint(56.123, 69.456)
         val candidate = checkout.location(10, 20, point, "geo")!!
         complete(checkout, candidate)
-        val order = db.orders(LocalDate.now().plusDays(2)).single()
+        val order = db.orders(LocalDate.parse("2020-01-01")).single()
         assertEquals(point.latitude, order.AddressLatitude, 0.0); assertEquals(point.longitude, order.AddressLongitude, 0.0)
     }
 
@@ -58,7 +57,7 @@ class AddressInputModesTest {
         assertTrue(candidate.get("text").asString.contains("Адрес распознан неточно"))
         assertTrue(candidate.get("text").asString.contains("до улицы"))
         complete(checkout, candidate)
-        val order = db.orders(LocalDate.now().plusDays(2)).single()
+        val order = db.orders(LocalDate.parse("2020-01-01")).single()
         assertEquals(address.formatted, order.Address); assertEquals(56.1137662, order.AddressLatitude, 0.00000001)
         assertTrue(checkout.offerAgain(10, 20, "repeat")!!.get("text").asString.contains("Адрес распознан неточно"))
     }
@@ -72,7 +71,7 @@ class AddressInputModesTest {
         assertFalse(candidate.get("text").asString.contains("Ближайший адрес"))
         assertTrue(db.current(10, 20)!!.address!!.fromLocation)
         complete(checkout, candidate)
-        val order = db.orders(LocalDate.now().plusDays(2)).single()
+        val order = db.orders(LocalDate.parse("2020-01-01")).single()
         assertEquals(point.latitude, order.AddressLatitude, 0.0); assertEquals(point.longitude, order.AddressLongitude, 0.0)
         assertTrue(order.Address.startsWith("Указанное местоположение:"))
         assertNotNull(checkout.offerAgain(10, 20, "repeat"))
@@ -88,7 +87,7 @@ class AddressInputModesTest {
         checkout.select(10, 20, config.services.first(), "select")
         val candidate = checkout.location(10, 20, GeoPoint(56.1, 69.4), "geo")!!
         complete(checkout, candidate)
-        assertEquals(1, db.orders(LocalDate.now().plusDays(2)).size)
+        assertEquals(1, db.orders(LocalDate.parse("2020-01-01")).size)
     }
 
     @Test fun `coordinates missing or marked undefined still request restart`() {

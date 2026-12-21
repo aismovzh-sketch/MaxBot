@@ -161,7 +161,7 @@ function actionFields(item, index) {
         select.append(node('option', { value: '' }, services().length ? 'Выберите услугу…' : 'Сначала добавьте услугу в справочник'));
         services().forEach(service => select.append(node('option', { value: service.Id }, `${service.Name || 'Без названия'} · ${priceText(service.Price)}`)));
         select.value = hasValue(item.ServiceId) ? String(item.ServiceId) : '';
-        result.push(field('Услуга', select, 'Начнётся оформление: адрес → email → телефон → дата → оплата.'));
+        result.push(field('Услуга', select, 'Начнётся оформление: адрес → email → телефон → оплата.'));
     }
     return result;
 }
@@ -342,7 +342,7 @@ function renderPreview() {
     }
     const service = services().find(candidate => candidate.Id === state.previewService);
     if (service) {
-        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\n${dadataEnabled() ? 'Введите адрес вручную или укажите местоположение.' : 'Укажите местоположение с помощью кнопки ниже.'}\n\nВ боте далее: подтверждение адреса → email → телефон → дата → ссылка на оплату.`),
+        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\n${dadataEnabled() ? 'Введите адрес вручную или укажите местоположение.' : 'Укажите местоположение с помощью кнопки ниже.'}\n\nВ боте далее: подтверждение адреса → email → телефон → ссылка на оплату.`),
             node('div', { class: 'preview-buttons' },
                 dadataEnabled() ? button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button') : null,
                 button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот покажет отправленную точку для подтверждения и сохранит её координаты без обращения к DaData.'), 'preview-button'),

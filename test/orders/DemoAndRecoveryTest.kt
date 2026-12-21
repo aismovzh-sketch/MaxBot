@@ -15,7 +15,6 @@ class DemoAndRecoveryTest {
     private val config = MaxBotConfig(listOf(BotStepConfig(90, listOf(ChatItem(ChatItemType.Text, "Первый шаг"),
         ChatItem(ChatItemType.Button, "Заказать", serviceId = 1)))), city = "Москва", services = listOf(Service(1, "Уборка", BigDecimal("1500.50"))))
     private val address = FormattedAddress("г Москва, ул Тверская, д 10", latitude = 55.76, longitude = 37.61)
-    private val date = LocalDate.now().plusDays(2)
     private val gson = Gson()
     private class Api : BotApi {
         var fail = false
@@ -36,17 +35,17 @@ class DemoAndRecoveryTest {
         bot.handle(input("start", "/start")); bot.handle(click("select", button(api.messages.last())))
         bot.handle(input("address", "Тверская 10")); bot.handle(click("confirm", button(api.messages.last())))
     }
-    private fun toDate(bot: MaxBot, api: Api) {
-        toEmail(bot, api); bot.handle(input("email", "client@example.ru")); bot.handle(input("phone", "+79991234567"))
+    private fun toPhone(bot: MaxBot, api: Api) {
+        toEmail(bot, api); bot.handle(input("email", "client@example.ru"))
     }
 
     @Test fun `missing cashier creates one paid order with placeholder and durable acceptance notification`() {
         val path = path(); val api = Api(); val checkout = checkout(path, api); val bot = MaxBot(config, api, checkout = checkout)
-        toDate(bot, api)
-        val event = input("date", date.toString())
+        toPhone(bot, api)
+        val event = input("phone", "+79991234567")
         bot.handle(event); bot.handle(event)
         assertTrue(api.messages.last().get("text").asString.contains("<здесь будет ссылка на оплату>"))
-        val order = checkout.store.orders(date).single()
+        val order = checkout.store.orders(LocalDate.parse("2020-01-01")).single()
         assertTrue(order.PaymentId.startsWith("demo-")); assertEquals(1, order.ServiceId)
         assertEquals(20L, order.UserId); assertEquals(10L, order.ChatId)
         assertEquals(address.formatted, order.Address); assertEquals("1500.50", order.Price)
@@ -59,14 +58,13 @@ class DemoAndRecoveryTest {
         assertNotNull(restored.offerAgain(10, 20, "repeat-offer"))
     }
 
-    @Test fun `invalid email phone and date reset current checkout and retain a working first step menu`() {
-        for (invalidStage in listOf("EMAIL", "PHONE", "DATE")) {
+    @Test fun `invalid email and phone reset current checkout and retain a working first step menu`() {
+        for (invalidStage in listOf("EMAIL", "PHONE")) {
             val path = path(); val api = Api(); val checkout = checkout(path, api); val bot = MaxBot(config, api, checkout = checkout)
             toEmail(bot, api)
             if (invalidStage != "EMAIL") bot.handle(input("email", "client@example.ru"))
-            if (invalidStage == "DATE") bot.handle(input("phone", "+79991234567"))
             bot.handle(input("invalid", "непонятный ответ"))
-            assertNull(checkout.store.current(10, 20)); assertTrue(checkout.store.orders(date).isEmpty())
+            assertNull(checkout.store.current(10, 20)); assertTrue(checkout.store.orders(LocalDate.parse("2020-01-01")).isEmpty())
             val menu = api.messages.last()
             assertTrue(menu.get("text").asString.contains("первому шагу")); assertTrue(menu.get("text").asString.contains("Первый шаг"))
             bot.handle(click("fresh", button(menu)))
@@ -76,14 +74,14 @@ class DemoAndRecoveryTest {
 
     @Test fun `MAX outage after demo payment restores first step on webhook retry without a duplicate order`() {
         val path = path(); val api = Api(); var checkout = checkout(path, api); var bot = MaxBot(config, api, checkout = checkout)
-        toDate(bot, api)
-        val event = input("date", date.toString())
+        toPhone(bot, api)
+        val event = input("phone", "+79991234567")
         api.fail = true; assertThrows(IOException::class.java) { bot.handle(event) }
-        assertEquals(1, checkout.store.orders(date).size); assertNull(checkout.store.current(10, 20))
+        assertEquals(1, checkout.store.orders(LocalDate.parse("2020-01-01")).size); assertNull(checkout.store.current(10, 20))
         api.fail = false; checkout = checkout(path, api); bot = MaxBot(config, api, checkout = checkout)
         bot.handle(event); bot.handle(event)
         assertTrue(api.messages.last().get("text").asString.contains("первому шагу"))
-        assertEquals(1, checkout.store.orders(date).size)
+        assertEquals(1, checkout.store.orders(LocalDate.parse("2020-01-01")).size)
         bot.handle(click("fresh", button(api.messages.last())))
         assertEquals("ADDRESS_CHOICE", checkout.store.current(10, 20)!!.stage)
         checkout.flushNotifications()
@@ -97,8 +95,8 @@ class DemoAndRecoveryTest {
             override fun get(id: String): Payment = throw AssertionError("Not needed")
         }
         val path = path(); val api = Api(); val checkout = checkout(path, api, gateway); val bot = MaxBot(config, api, checkout = checkout)
-        toDate(bot, api); val event = input("date", date.toString()); bot.handle(event); bot.handle(event)
-        assertEquals(1, calls); assertTrue(checkout.store.orders(date).isEmpty()); assertNull(checkout.store.current(10, 20))
+        toPhone(bot, api); val event = input("phone", "+79991234567"); bot.handle(event); bot.handle(event)
+        assertEquals(1, calls); assertTrue(checkout.store.orders(LocalDate.parse("2020-01-01")).isEmpty()); assertNull(checkout.store.current(10, 20))
         assertTrue(api.messages.last().get("text").asString.contains("первому шагу"))
         assertFalse(api.messages.last().toString().contains("private cashier error"))
         assertTrue(checkout.store.notifications().isEmpty())

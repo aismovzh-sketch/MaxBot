@@ -118,15 +118,39 @@ class WebService(
                     "/payment/return" -> static(exchange, "/payment-return.html", "text/html; charset=UTF-8")
                     "/api/orders" -> {
                         requireEditorAccess(exchange)
-                        if (exchange.requestMethod != "GET") { methodNotAllowed(exchange, "GET"); return }
-                        val query = exchange.requestURI.rawQuery.orEmpty().split('&').filter { it.substringBefore('=') == "date" }
-                        require(query.size == 1) { "Выберите одну дату оказания услуги." }
-                        val date = runCatching { LocalDate.parse(URLDecoder.decode(query.single().substringAfter('='), Charsets.UTF_8)) }
-                            .getOrElse { throw ApiError(400, "Укажите одну дату в формате ГГГГ-ММ-ДД.") }
                         val repository = orders?.store ?: throw ApiError(503, "Хранилище заказов не подключено.")
-                        val records = repository.orders(date)
-                        json(exchange, 200, mapOf("date" to date.toString(), "orders" to records,
-                            "navigatorUrl" to NavigatorRoutes.navigator(records), "mapsUrl" to NavigatorRoutes.maps(records)))
+                        when (exchange.requestMethod) {
+                            "GET" -> {
+                                val query = exchange.requestURI.rawQuery.orEmpty().split('&').filter { it.isNotBlank() }.map {
+                                    URLDecoder.decode(it.substringBefore('='), Charsets.UTF_8) to URLDecoder.decode(it.substringAfter('=', ""), Charsets.UTF_8)
+                                }.groupBy({ it.first }, { it.second })
+                                require(query.values.all { it.size == 1 }) { "Укажите каждое условие фильтра один раз." }
+                                val from = query["from"]?.single()?.let {
+                                    runCatching { LocalDate.parse(it) }.getOrElse { throw ApiError(400, "Укажите дату в формате ГГГГ-ММ-ДД.") }
+                                } ?: LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).minusDays(10)
+                                val onlyUncompleted = query["onlyUncompleted"]?.single()?.let {
+                                    it.toBooleanStrictOrNull() ?: throw ApiError(400, "Фильтр выполнения должен быть true или false.")
+                                } ?: true
+                                val records = repository.orders(from, onlyUncompleted)
+                                json(exchange, 200, mapOf("from" to from.toString(), "onlyUncompleted" to onlyUncompleted,
+                                    "orders" to records, "csrfToken" to csrfToken,
+                                    "navigatorUrl" to NavigatorRoutes.navigator(records), "mapsUrl" to NavigatorRoutes.maps(records)))
+                            }
+                            "PATCH" -> {
+                                checkWriteHeaders(exchange)
+                                val bytes = exchange.requestBody.readNBytes(4097)
+                                if (bytes.size > 4096) throw ApiError(413, "Слишком большой запрос.")
+                                val input = gson.fromJson(bytes.toString(Charsets.UTF_8), JsonObject::class.java)
+                                require(input != null) { "Пустой запрос." }
+                                val idValue = input.get("Id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                                val id = idValue?.asString?.toLongOrNull()?.takeIf { it > 0 } ?: throw ApiError(400, "Укажите номер заказа.")
+                                val completed = input.get("IsCompleted")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+                                    ?: throw ApiError(400, "Укажите признак выполнения заказа.")
+                                if (!repository.setCompleted(id, completed)) throw ApiError(404, "Заказ не найден.")
+                                json(exchange, 200, mapOf("Id" to id, "IsCompleted" to completed))
+                            }
+                            else -> methodNotAllowed(exchange, "GET, PATCH")
+                        }
                     }
                     "/yookassa/webhook" -> {
                         if (exchange.requestMethod != "POST") { methodNotAllowed(exchange, "POST"); return }

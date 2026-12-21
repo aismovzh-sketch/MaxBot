@@ -45,35 +45,35 @@ class CheckoutTest {
     private fun buttons(body: JsonObject, index: Int = 0): String = body.getAsJsonArray("attachments")[0].asJsonObject
         .getAsJsonObject("payload").getAsJsonArray("buttons")[index].asJsonArray[0].asJsonObject.get("payload").asString
     private fun notification(id: String) = JsonParser.parseString("""{"type":"notification","event":"payment.succeeded","object":{"id":"$id","paid":true}}""").asJsonObject
-    private fun throughDate(checkout: CheckoutService) {
+    private fun throughEmail(checkout: CheckoutService) {
         checkout.select(10, 20, config.services.first(), "select")
         val confirmed = checkout.text(10, 20, "Тверская 10", "address")!!
         checkout.callback(10, 20, buttons(confirmed), "confirm")
         checkout.text(10, 20, "client@example.ru", "email")
-        checkout.text(10, 20, "8 (999) 123-45-67", "phone")
     }
 
     @Test fun `full order verifies payment and persists exactly one order with confirmed coordinates`() {
         val store = store(); val gateway = Gateway(); val api = Api(); var lookups = 0
         val checkout = CheckoutService(config, store, AddressNormalizer { lookups++; address }, gateway, api, clock)
-        throughDate(checkout)
-        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "17.12.2026", "past") }
-        val response = checkout.text(10, 20, "20.12.2026", "date")!!
+        throughEmail(checkout)
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "123", "bad-phone") }
+        val response = checkout.text(10, 20, "8 (999) 123-45-67", "phone")!!
         assertTrue(response.toString().contains("https://payment.example/pay"))
-        assertTrue(store.orders(LocalDate.parse("2026-12-20")).isEmpty())
-        checkout.text(10, 20, "20.12.2026", "date")
+        assertTrue(store.orders(LocalDate.parse("2020-01-01")).isEmpty())
+        checkout.text(10, 20, "8 (999) 123-45-67", "phone")
         assertEquals(1, gateway.attempts.size)
         assertEquals(1, lookups)
         // A body claiming success is insufficient while the authenticated API says pending.
         assertThrows(IOException::class.java) { checkout.paymentNotification(notification("payment-1")) }
-        assertTrue(store.orders(LocalDate.parse("2026-12-20")).isEmpty())
+        assertTrue(store.orders(LocalDate.parse("2020-01-01")).isEmpty())
         gateway.payment = gateway.payment.copy(status = "succeeded", paid = true)
         checkout.paymentNotification(notification("payment-1"))
         checkout.paymentNotification(notification("payment-1"))
-        val order = store.orders(LocalDate.parse("2026-12-20")).single()
+        val order = store.orders(LocalDate.parse("2020-01-01")).single()
         assertEquals("Уборка", order.ServiceName); assertEquals("1500.50", order.Price)
         assertEquals(20L, order.UserId); assertEquals(10L, order.ChatId); assertEquals(1, order.ServiceId)
         assertEquals("+79991234567", order.Phone); assertEquals("client@example.ru", order.Email)
+        assertEquals(clock.instant().toString(), order.CreateDateTime); assertFalse(order.IsCompleted)
         assertEquals(address.formatted, order.Address); assertEquals(55.76, order.AddressLatitude, 0.00001)
         assertEquals(37.61, order.AddressLongitude, 0.00001)
         assertTrue(store.orders(LocalDate.parse("2026-12-21")).isEmpty())
@@ -106,8 +106,7 @@ class CheckoutTest {
         assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "123", "bad-phone") }
         assertEquals("PHONE", db.current(10, 20)!!.stage)
         resumed.text(10, 20, "+79991234567", "phone")
-        assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "31.02.2027", "bad-date") }
-        assertEquals("DATE", db.current(10, 20)!!.stage)
+        assertEquals("AWAITING_PAYMENT", db.current(10, 20)!!.stage)
         assertEquals(address, db.current(10, 20)!!.address)
         resumed.markDelivered("addr"); assertTrue(OrderStore(path).delivered("addr"))
     }
@@ -127,8 +126,8 @@ class CheckoutTest {
 
     @Test fun `failed creation retries same persisted idempotency key and rejects mismatched paid amount`() {
         val db = store(); val gateway = Gateway(); val checkout = CheckoutService(config, db, AddressNormalizer { address }, gateway, null, clock)
-        throughDate(checkout); gateway.fail = true
-        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "20.12.2026", "date") }
+        throughEmail(checkout); gateway.fail = true
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "+79991234567", "phone") }
         val pending = db.current(10, 20)!!
         assertEquals("PAYMENT_CREATING", db.current(10, 20)!!.stage)
         gateway.fail = false
@@ -136,7 +135,7 @@ class CheckoutTest {
         assertEquals(2, gateway.attempts.size); assertEquals(gateway.attempts[0], gateway.attempts[1])
         gateway.payment = gateway.payment.copy(status = "succeeded", paid = true, amount = "1.00")
         assertThrows(IllegalArgumentException::class.java) { checkout.paymentNotification(notification("payment-1")) }
-        assertTrue(db.orders(LocalDate.parse("2026-12-20")).isEmpty())
+        assertTrue(db.orders(LocalDate.parse("2020-01-01")).isEmpty())
         gateway.payment = gateway.payment.copy(amount = "1500.50", checkoutId = "other")
         assertThrows(IllegalArgumentException::class.java) { checkout.paymentNotification(notification("payment-1")) }
     }
@@ -197,8 +196,8 @@ class CheckoutTest {
     @Test fun `uncertain payment older than idempotency retention is not created again`() {
         val db = store(); val gateway = Gateway(); gateway.fail = true
         val checkout = CheckoutService(config, db, AddressNormalizer { address }, gateway, null, clock)
-        throughDate(checkout)
-        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "20.12.2026", "date") }
+        throughEmail(checkout)
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "+79991234567", "phone") }
         val later = CheckoutService(config, db, AddressNormalizer { address }, gateway, null,
             Clock.offset(clock, java.time.Duration.ofHours(25)))
         val error = assertThrows(RestartConversation::class.java) { later.text(10, 20, "Повторить", "later") }

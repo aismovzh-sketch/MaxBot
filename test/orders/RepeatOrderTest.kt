@@ -23,9 +23,9 @@ class RepeatOrderTest {
         override fun get(id: String): Payment = throw AssertionError("No payment verification expected yet")
     }
     private fun path() = Files.createTempDirectory("repeat-order-test-").resolve("orders.sqlite")
-    private fun paid(db: OrderStore, payment: String, chat: Long = 10, user: Long = 20, serviceId: Int? = 1, date: String = "2026-12-20"): CheckoutDraft {
+    private fun paid(db: OrderStore, payment: String, chat: Long = 10, user: Long = 20, serviceId: Int? = 1): CheckoutDraft {
         val draft = CheckoutDraft(chatId = chat, userId = user, serviceId = serviceId, serviceName = "Старая услуга", price = "1500.00",
-            stage = "PAID", address = address, email = "old@example.ru", phone = "+79991234567", serviceDate = date, paymentId = payment)
+            stage = "PAID", address = address, email = "old@example.ru", phone = "+79991234567", paymentId = payment)
         db.transition(draft, "paid-$payment", JsonObject()); db.recordPaid(draft, payment, JsonObject())
         return draft
     }
@@ -39,8 +39,8 @@ class RepeatOrderTest {
 
     @Test fun `latest order uses creation time and isolates both customer and chat`() {
         val path = path(); val db = OrderStore(path)
-        paid(db, "old", date = "2029-01-01"); updateTime(path, "old", "2026-12-19T10:00:00Z")
-        paid(db, "latest", date = "2026-12-20"); updateTime(path, "latest", "2026-12-19T10:00:00.100Z")
+        paid(db, "old"); updateTime(path, "old", "2026-12-19T10:00:00Z")
+        paid(db, "latest"); updateTime(path, "latest", "2026-12-19T10:00:00.100Z")
         paid(db, "foreign-user", user = 99); updateTime(path, "foreign-user", "2027-01-01T00:00:00Z")
         paid(db, "foreign-chat", chat = 99); updateTime(path, "foreign-chat", "2027-01-01T00:00:00Z")
         assertEquals("latest", db.latestOrder(10, 20)!!.PaymentId)
@@ -49,7 +49,7 @@ class RepeatOrderTest {
         assertEquals("foreign-chat", OrderStore(path).latestOrder(99, 20)!!.PaymentId)
     }
 
-    @Test fun `repeat proposes current service price and saved address then requests fresh contacts and date`() {
+    @Test fun `repeat proposes current service price and saved address then pays with saved contacts`() {
         val path = path(); val db = OrderStore(path); paid(db, "old")
         val checkout = CheckoutService(config, db, normalizer, gateway, null)
         val offer = checkout.offerAgain(10, 20, "offer")!!
@@ -59,17 +59,33 @@ class RepeatOrderTest {
         assertEquals(offer, restored.offerAgain(10, 20, "offer"))
         val repeat = button(offer)
         assertNull(restored.callback(10, 99, repeat, "foreign"))
-        assertTrue(restored.callback(10, 20, repeat, "repeat")!!.get("text").asString.contains("email"))
+        val invoice = restored.callback(10, 20, repeat, "repeat")!!
+        assertTrue(invoice.toString().contains("https://payment.example/pay"))
+        assertEquals(invoice, restored.callback(10, 20, repeat, "repeat"))
         assertNull(restored.callback(10, 20, repeat, "stale"))
         val draft = db.current(10, 20)!!
         assertEquals(1, draft.serviceId); assertEquals("Уборка", draft.serviceName); assertEquals(address, draft.address)
-        assertEquals("", draft.email); assertEquals("", draft.phone); assertEquals("", draft.serviceDate)
-        assertNull(draft.paymentId)
-        restored.text(10, 20, "new@example.ru", "email"); restored.text(10, 20, "+79997654321", "phone")
-        restored.text(10, 20, LocalDate.now().plusDays(2).toString(), "date")
+        assertEquals("old@example.ru", draft.email); assertEquals("+79991234567", draft.phone)
+        assertEquals("new-payment", draft.paymentId)
         assertEquals("AWAITING_PAYMENT", db.current(10, 20)!!.stage)
         assertEquals("2500.00", db.current(10, 20)!!.price)
-        assertEquals(1, db.orders(LocalDate.parse("2026-12-20")).size)
+        assertEquals(1, db.orders(LocalDate.parse("2020-01-01")).size)
+    }
+
+    @Test fun `ordinary choice after repeat menu requests new contacts`() {
+        val db = OrderStore(path()); paid(db, "old")
+        val checkout = CheckoutService(config, db, normalizer, gateway, null)
+        val offer = checkout.offerAgain(10, 20, "offer")!!
+        assertTrue(checkout.beginAgain(10, 20, button(offer, 1)))
+        checkout.select(10, 20, config.services.first(), "ordinary")
+        assertEquals("", db.current(10, 20)!!.email); assertEquals("", db.current(10, 20)!!.phone)
+        val candidate = checkout.location(10, 20, GeoPoint(55.76, 37.61), "location")!!
+        assertTrue(checkout.callback(10, 20, button(candidate), "confirm")!!.get("text").asString.contains("email"))
+        checkout.text(10, 20, "new@example.ru", "email")
+        assertEquals("PHONE", db.current(10, 20)!!.stage)
+        checkout.text(10, 20, "+79997654321", "phone")
+        assertEquals("AWAITING_PAYMENT", db.current(10, 20)!!.stage)
+        assertEquals("new@example.ru", db.current(10, 20)!!.email); assertEquals("+79997654321", db.current(10, 20)!!.phone)
     }
 
     @Test fun `missing historical service or removed service falls back to ordinary selection`() {
@@ -125,6 +141,14 @@ class RepeatOrderTest {
         val restored = OrderStore(path).latestOrder(10, 20)!!
         assertEquals(1L, restored.Id); assertEquals("1500.00", restored.Price); assertEquals("Старый адрес", restored.Address)
         assertEquals(10L, restored.ChatId); assertEquals(20L, restored.UserId); assertNull(restored.ServiceId)
+        assertEquals("old@example.ru", restored.Email); assertFalse(restored.IsCompleted)
+        assertEquals("2026-12-19T10:00:00Z", restored.CreateDateTime)
+        DriverManager.getConnection("jdbc:sqlite:${path.toAbsolutePath()}").use { db -> db.createStatement().use { s ->
+            s.executeQuery("PRAGMA table_info(Orders)").use { rs ->
+                val columns = buildSet { while (rs.next()) add(rs.getString("name")) }
+                assertFalse(columns.contains("ServiceDate")); assertTrue(columns.contains("IsCompleted"))
+            }
+        } }
         assertEquals(restored, OrderStore(path).latestOrder(10, 20))
     }
 }
