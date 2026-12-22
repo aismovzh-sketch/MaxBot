@@ -24,7 +24,9 @@ data class MaxBotConfig(
     @SerializedName("YooKassaTaxSystemCode") val yooKassaTaxSystemCode: Int? = null,
     @SerializedName("DadataEnabled") val dadataEnabled: Boolean = true,
     @SerializedName("GeocodingProvider") val geocodingProvider: GeocodingProvider? = null,
-    @SerializedName("YandexApiKey") val yandexApiKey: String? = null
+    @SerializedName("YandexApiKey") val yandexApiKey: String? = null,
+    @SerializedName("ServiceArea") val serviceArea: ServiceAreaConfig = ServiceAreaConfig(),
+    @SerializedName("YandexMapsApiKey") val yandexMapsApiKey: String? = null
 ) {
     fun effectiveGeocodingProvider() = geocodingProvider ?: if (dadataEnabled) GeocodingProvider.Dadata else GeocodingProvider.None
     fun geocodingEnabled() = effectiveGeocodingProvider() != GeocodingProvider.None
@@ -64,7 +66,12 @@ object MaxBotConfigLoader {
     fun parse(json: String): MaxBotConfig {
         // Explicit parsing prevents Gson from bypassing Kotlin's non-null constructor contracts.
         val root = gson.fromJson(json, JsonElement::class.java).obj("config")
-        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey", "DadataEnabled", "GeocodingProvider", "YandexApiKey", "City", "YooKassaShopId", "YooKassaSecretKey", "YooKassaReturnUrl", "YooKassaVatCode", "YooKassaTaxSystemCode")
+        root.only("Steps", "BotToken", "Services", "DadataApiKey", "DadataSecretKey", "DadataEnabled", "GeocodingProvider", "YandexApiKey", "ServiceArea", "YandexMapsApiKey", "City", "YooKassaShopId", "YooKassaSecretKey", "YooKassaReturnUrl", "YooKassaVatCode", "YooKassaTaxSystemCode")
+        val area = if (!root.has("ServiceArea")) ServiceAreaConfig() else root.get("ServiceArea").obj("ServiceArea").let {
+            it.only("Enabled", "CenterLatitude", "CenterLongitude", "RadiusMeters")
+            ServiceAreaConfig(if (it.has("Enabled")) it.boolean("Enabled") else false,
+                it.optionalDouble("CenterLatitude"), it.optionalDouble("CenterLongitude"), it.optionalInt("RadiusMeters") ?: 5000)
+        }
         val services = if (!root.has("Services")) emptyList() else root.array("Services").mapIndexed { index, element ->
             val service = element.obj("Services[$index]")
             service.only("Id", "Name", "Price")
@@ -88,10 +95,11 @@ object MaxBotConfigLoader {
             root.optionalInt("YooKassaVatCode") ?: 1, root.optionalInt("YooKassaTaxSystemCode"),
             if (root.has("DadataEnabled")) root.boolean("DadataEnabled") else true,
             root.optionalString("GeocodingProvider")?.let { name -> GeocodingProvider.entries.find { it.name == name }
-                ?: throw IllegalArgumentException("Неизвестный сервис геокодирования: $name") }, root.optionalString("YandexApiKey")).also(::validate)
+                ?: throw IllegalArgumentException("Неизвестный сервис геокодирования: $name") }, root.optionalString("YandexApiKey"), area, root.optionalString("YandexMapsApiKey")).also(::validate)
     }
 
     fun validate(config: MaxBotConfig) {
+        config.serviceArea.validate()
         require(config.city.length <= 150 && config.city.none { it.isISOControl() }) { "Укажите название города длиной до 150 символов." }
         require(config.yooKassaVatCode in 1..12) { "Некорректный код НДС ЮKassa." }
         require(config.yooKassaTaxSystemCode == null || config.yooKassaTaxSystemCode in 1..6) { "Некорректная система налогообложения ЮKassa." }
@@ -102,7 +110,7 @@ object MaxBotConfigLoader {
             val uri = runCatching { URI(config.yooKassaReturnUrl) }.getOrNull()
             require(uri?.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Укажите полный HTTPS-адрес возврата после оплаты." }
         }
-        listOf("API-ключ DaData" to config.dadataApiKey, "Секретный ключ DaData" to config.dadataSecretKey, "API-ключ Яндекса" to config.yandexApiKey).forEach { (name, value) ->
+        listOf("API-ключ DaData" to config.dadataApiKey, "Секретный ключ DaData" to config.dadataSecretKey, "API-ключ Яндекса" to config.yandexApiKey, "API-ключ карты Яндекса" to config.yandexMapsApiKey).forEach { (name, value) ->
             require(value.isNullOrEmpty() || value.none { it.isWhitespace() || it.isISOControl() }) { "$name не должен содержать пробелы или переносы строк." }
         }
         require(config.botToken.isNullOrEmpty() || config.botToken.none { it.isWhitespace() || it.isISOControl() }) {
@@ -188,6 +196,12 @@ private fun JsonObject.int(name: String): Int {
 }
 
 private fun JsonObject.optionalInt(name: String): Int? = if (!has(name) || get(name).isJsonNull) null else int(name)
+private fun JsonObject.optionalDouble(name: String): Double? {
+    if (!has(name) || get(name).isJsonNull) return null
+    val value = get(name)
+    require(value.isJsonPrimitive && value.asJsonPrimitive.isNumber) { "$name must be a number" }
+    return value.asDouble.also { require(it.isFinite()) { "$name must be finite" } }
+}
 private fun JsonObject.optionalString(name: String): String? = if (!has(name) || get(name).isJsonNull) null else string(name)
 
 private fun JsonObject.decimal(name: String): BigDecimal {

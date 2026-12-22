@@ -6,7 +6,7 @@ object Geocoders {
         GeocodingProvider.None -> null
         GeocodingProvider.Dadata -> DadataClient.fromConfig(config)
         GeocodingProvider.Yandex -> config.yandexApiKey?.takeIf { it.isNotBlank() }?.let {
-            CityAddressNormalizer(YandexGeocoder(it), config.city)
+            CityAddressNormalizer(YandexGeocoder(it), config.city, restrictCity = !config.serviceArea.enabled)
         }
     }
 }

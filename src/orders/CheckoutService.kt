@@ -12,6 +12,7 @@ import bot.FormattedAddress
 import bot.GeoPoint
 import bot.RestartConversation
 import bot.addressConfirmationHeading
+import bot.areaRejection
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.io.IOException
@@ -51,6 +52,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             serviceId = service.id, stage = "REORDER_CONFIRM", email = order.Email, phone = order.Phone, reuseContacts = true, createdAt = clock.instant().toString(),
             address = FormattedAddress(order.Address, latitude = order.AddressLatitude, longitude = order.AddressLongitude,
                 needsReview = source?.needsReview ?: false, coordinateQuality = source?.coordinateQuality, fromLocation = source?.fromLocation ?: false))
+        config.areaRejection(previous.address)?.let { return addressRetry(previous, eventKey, it) }
         return commit(previous, eventKey, prompt(previous))
     }
 
@@ -76,6 +78,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 }
             }
             "PHONE" -> {
+                config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
                 if (!text.matches(Regex("[+0-9() .-]+"))) throw RestartConversation("Не удалось распознать телефон.")
                 var digits = text.filter { it.isDigit() }
                 if (digits.length == 10) digits = "7$digits"
@@ -108,13 +111,14 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             return addressRetry(draft, key, "Не удалось распознать адрес с координатами$place.")
         }
         val next = draft.copy(stage = "ADDRESS_CONFIRM", address = address, nonce = nonce())
+        config.areaRejection(address)?.let { return addressRetry(draft, key, it) }
         val heading = addressConfirmationHeading(address)
         return commit(next, key, message("$heading\n\n${address.formatted}\n\nВсё верно?", listOf(
             callback("Подтвердить", next, "confirm"), callback("Ввести заново", next, "address"))).withAddressLocation(address))
     }
 
     private fun addressRetry(draft: CheckoutDraft, key: String, explanation: String): JsonObject {
-        val next = draft.copy(stage = "ADDRESS_CHOICE", address = null, nonce = nonce())
+        val next = draft.copy(stage = "ADDRESS_CHOICE", address = null, email = "", phone = "", reuseContacts = false, nonce = nonce())
         return commit(next, key, message("$explanation\n\nВведите адрес заново или укажите точку на карте.", addressButtons(next, retry = true)))
     }
 
@@ -131,6 +135,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         if (draft.id != parts[2] || draft.nonce != parts[3]) return null
         return when {
             parts[1] == "repeat" && draft.stage == "REORDER_CONFIRM" -> {
+                config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
                 if (config.services.none { it.id == draft.serviceId }) throw RestartConversation("Эта услуга больше недоступна.")
                 if (draft.phone.isBlank()) throw RestartConversation("В прошлом заказе отсутствует телефон. Оформите заказ из главного меню.")
                 val next = draft.copy(stage = "PAYMENT_METHOD", reuseContacts = true, nonce = nonce())
@@ -145,10 +150,12 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 commit(next, eventKey, prompt(next))
             }
             parts[1] == "confirm" && draft.stage == "ADDRESS_CONFIRM" -> {
+                config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
                 val next = draft.copy(stage = "PHONE", nonce = nonce())
                 commit(next, eventKey, prompt(next))
             }
             parts[1] == "online" && draft.stage == "PAYMENT_METHOD" -> {
+                config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
                 require(draft.phone.isNotBlank()) { "Checkout is incomplete" }
                 if (draft.reuseContacts && draft.email.isNotBlank()) createPayment(draft.copy(stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
                 else {
@@ -157,6 +164,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 }
             }
             parts[1] == "onsite" && draft.stage == "PAYMENT_METHOD" -> {
+                config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
                 require(draft.phone.isNotBlank()) { "Checkout is incomplete" }
                 val next = draft.copy(stage = "ON_SITE", nonce = nonce())
                 val response = message("Заказ оформлен с оплатой на месте. Подтверждение придёт отдельным сообщением.")
@@ -185,6 +193,9 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     }
 
     private fun createPayment(draft: CheckoutDraft, eventKey: String): JsonObject {
+        if (draft.paymentCreatedAt == null && draft.paymentId == null) {
+            config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
+        }
         val gateway = payments
         if (gateway == null) {
             if (draft.paymentId != null || draft.paymentCreatedAt != null) throw RestartConversation("Настройки оплаты изменились. Начните новый заказ.")

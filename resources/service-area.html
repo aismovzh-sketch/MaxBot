@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Зона обслуживания · MaxMessenger</title><link rel="stylesheet" href="/service-area.css"><script defer src="/service-area.js"></script></head>
+<body><header><span>MaxMessenger</span><button id="cancel" type="button">Закрыть без изменений</button></header>
+<main><h1>Зона обслуживания</h1><p>Нажмите на карту, чтобы выбрать центр. Метку можно перетаскивать; радиус задаётся в метрах.</p>
+<div id="status" role="status" aria-live="polite">Ожидаем настройки из редактора…</div>
+<div class="layout"><aside><fieldset id="settings" disabled>
+<label class="check"><input id="enabled" type="checkbox">Ограничивать зону обслуживания</label>
+<label>Радиус, м<input id="radius" type="number" min="1" max="2147483647" step="1" required value="5000"></label>
+<p id="center">Центр не выбран</p>
+<label>API-ключ JavaScript API Яндекс Карт<input id="maps-key" type="password" autocomplete="off" spellcheck="false" placeholder="Ключ из кабинета Яндекса"></label>
+<p class="hint">Отдельная настройка для карты, независимо от выбранного геокодера. Ключ доступен браузеру; укажите ограничения по вашему домену в кабинете Яндекса.</p>
+<button id="load-map" type="button">Загрузить карту</button>
+<label>Найти город или адрес<input id="search" type="text" maxlength="300" placeholder="Например, Ишим"></label><button id="find" type="button" disabled>Найти на карте</button>
+<button id="apply" type="button" class="primary">Применить к настройкам</button>
+<p class="hint">После применения сохраните изменения в основном редакторе. Закрытие окна не меняет конфиг.</p>
+</fieldset></aside><div id="map" aria-label="Карта для выбора центра зоны"><p>Введите ключ и загрузите карту Яндекса.</p></div></div></main></body></html>

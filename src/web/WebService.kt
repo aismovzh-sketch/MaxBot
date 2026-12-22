@@ -113,6 +113,9 @@ class WebService(
                     "/editor", "/editor/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/editor.html", "text/html; charset=UTF-8") }
                     "/editor.css" -> static(exchange, "/editor.css", "text/css; charset=UTF-8")
                     "/editor.js" -> static(exchange, "/editor.js", "text/javascript; charset=UTF-8")
+                    "/service-area", "/service-area/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/service-area.html", "text/html; charset=UTF-8") }
+                    "/service-area.js" -> static(exchange, "/service-area.js", "text/javascript; charset=UTF-8")
+                    "/service-area.css" -> static(exchange, "/service-area.css", "text/css; charset=UTF-8")
                     "/orders", "/orders/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/orders.html", "text/html; charset=UTF-8") }
                     "/orders.js" -> static(exchange, "/orders.js", "text/javascript; charset=UTF-8")
                     "/orders.css" -> static(exchange, "/orders.css", "text/css; charset=UTF-8")
@@ -189,7 +192,7 @@ class WebService(
                                 bot.GeocodingProvider.None -> throw ApiError(409, "Геокодирование отключено.")
                             }
                             val city = input.get("City")?.takeUnless { it.isJsonNull }?.asString ?: ""
-                            val formatted = bot.CityAddressNormalizer(normalizer, city).normalize(address)
+                            val formatted = bot.CityAddressNormalizer(normalizer, city, restrictCity = !snapshot.config.serviceArea.enabled).normalize(address)
                             json(exchange, 200, mapOf("matched" to (formatted != null), "address" to formatted))
                         } catch (_: IOException) {
                             throw ApiError(502, "Геокодер не смог обработать запрос. Проверьте ключи, баланс и соединение; попробуйте позже.")
@@ -354,6 +357,18 @@ class WebService(
         exchange.responseHeaders.set("X-Content-Type-Options", "nosniff")
         exchange.responseHeaders.set("Referrer-Policy", "no-referrer")
         exchange.responseHeaders.set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if (exchange.requestURI.path in setOf("/service-area", "/service-area/")) {
+            // Domain-restricted browser keys need the origin, while sid must never be in the Referer.
+            exchange.responseHeaders.set("Referrer-Policy", "strict-origin-when-cross-origin")
+            // Only the dedicated map window loads the external SDK and its modules/tiles.
+            val domains = "https://api-maps.yandex.ru https://*.api-maps.yandex.ru https://*.maps.yandex.net https://yandex.ru"
+            exchange.responseHeaders.set("Content-Security-Policy", "default-src 'self'; " +
+                "script-src 'self' 'unsafe-eval' $domains https://suggest-maps.yandex.ru https://yastatic.net; " +
+                "connect-src 'self' $domains https://suggest-maps.yandex.ru https://*.taxi.yandex.net; " +
+                "img-src 'self' data: blob: $domains; style-src 'self' 'unsafe-inline' blob:; " +
+                "frame-src https://api-maps.yandex.ru; child-src https://api-maps.yandex.ru; " +
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        }
         if (exchange.requestMethod == "HEAD") {
             exchange.responseHeaders.set("Content-Length", bytes.size.toString())
             exchange.sendResponseHeaders(status, -1)

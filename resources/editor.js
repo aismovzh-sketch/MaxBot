@@ -6,6 +6,7 @@ const state = { config: null, selected: null, preview: null, previewService: nul
 let actionModes = new WeakMap();
 let previewRequestVersion = 0;
 let registrationTimer;
+let serviceAreaWindow = null;
 const extraSettings = [['service-city', 'City'], ['yookassa-shop-id', 'YooKassaShopId'], ['yookassa-secret-key', 'YooKassaSecretKey'], ['yookassa-return-url', 'YooKassaReturnUrl']];
 $('orders-link').href = '/orders?sid=' + encodeURIComponent(editorSid);
 const names = { Text: 'Текст сообщения', Button: 'Кнопка с переходом', Link: 'Кнопка-ссылка', Address: 'Адрес' };
@@ -37,6 +38,8 @@ function notice(text, kind = '') {
 
 function setBusy(busy) {
     state.busy = busy;
+    $('service-area-enabled').disabled = busy || !state.config;
+    $('service-area-link').setAttribute('aria-disabled', String(busy || !state.config));
     $('geocoding-provider').disabled = busy || !state.config;
     $('bot-token').disabled = busy || !state.config;
     $('toggle-token').disabled = busy || !state.config;
@@ -59,6 +62,46 @@ function updateSaveState() {
 }
 
 function steps() { return state.config?.Steps || []; }
+function renderServiceArea() {
+    const area = state.config.ServiceArea || {Enabled:false,RadiusMeters:5000};
+    $('service-area-enabled').checked = area.Enabled === true;
+    const center = Number.isFinite(area.CenterLatitude) && Number.isFinite(area.CenterLongitude)
+        ? `Центр: ${area.CenterLatitude.toFixed(6)}, ${area.CenterLongitude.toFixed(6)}` : 'Центр не выбран';
+    $('service-area-summary').textContent = `${center} · радиус ${Number(area.RadiusMeters || 5000).toLocaleString('ru-RU')} м`;
+}
+$('service-area-link').href = '/service-area?sid=' + encodeURIComponent(editorSid);
+$('service-area-link').addEventListener('click', event => {
+    event.preventDefault();
+    if (state.busy || !state.config) return;
+    serviceAreaWindow = window.open($('service-area-link').href, 'max-service-area', 'width=1100,height=820,resizable=yes,scrollbars=yes');
+    if (!serviceAreaWindow) notice('Разрешите всплывающее окно для выбора зоны обслуживания.', 'error');
+    else {
+        serviceAreaWindow.focus();
+        serviceAreaWindow.postMessage({type:'service-area:init',area:state.config.ServiceArea || {Enabled:false,RadiusMeters:5000},mapsKey:state.config.YandexMapsApiKey || '',city:state.config.City || ''},location.origin);
+    }
+});
+$('service-area-enabled').addEventListener('change', event => {
+    state.config.ServiceArea = {...(state.config.ServiceArea || {RadiusMeters:5000}),Enabled:event.target.checked};
+    state.dirty = true; updateSaveState();
+});
+window.addEventListener('message', event => {
+    if (event.origin !== location.origin || !serviceAreaWindow || event.source !== serviceAreaWindow || !state.config) return;
+    if (event.data?.type === 'service-area:ready') {
+        event.source.postMessage({type:'service-area:init',area:state.config.ServiceArea || {Enabled:false,RadiusMeters:5000},mapsKey:state.config.YandexMapsApiKey || '',city:state.config.City || ''},location.origin);
+    } else if (event.data?.type === 'service-area:apply') {
+        if (state.busy) { event.source.postMessage({type:'service-area:error',message:'Редактор сохраняет настройки. Дождитесь завершения и примените зону ещё раз.'},location.origin); return; }
+        const area = event.data.area;
+        const latitude = area?.CenterLatitude; const longitude = area?.CenterLongitude;
+        const validCenter = Number.isFinite(latitude) && Math.abs(latitude) <= 90 && Number.isFinite(longitude) && Math.abs(longitude) <= 180;
+        if (typeof area?.Enabled !== 'boolean' || !Number.isInteger(area.RadiusMeters) || area.RadiusMeters <= 0 || area.RadiusMeters > 2147483647 ||
+            (!validCenter && !(latitude == null && longitude == null && !area.Enabled)) || typeof event.data.mapsKey !== 'string' || /\s|[\x00-\x1f\x7f]/u.test(event.data.mapsKey)) return;
+        state.config.ServiceArea = {Enabled:area.Enabled,CenterLatitude:latitude ?? null,CenterLongitude:longitude ?? null,RadiusMeters:area.RadiusMeters};
+        state.config.YandexMapsApiKey = event.data.mapsKey;
+        state.dirty = true; renderServiceArea(); updateSaveState();
+        notice('Зона выбрана. Нажмите «Сохранить и перезапустить», чтобы применить её к боту.');
+        event.source.postMessage({type:'service-area:applied'},location.origin);
+    }
+});
 function geocodingProvider() { return state.config?.GeocodingProvider || (state.config?.DadataEnabled === false ? 'None' : 'Dadata'); }
 function geocodingEnabled() { return geocodingProvider() !== 'None'; }
 function renderGeocodingSettings() {
@@ -451,6 +494,9 @@ function renderAll() {
 }
 
 function validationError() {
+    const area = state.config.ServiceArea;
+    if (area?.Enabled && (!Number.isFinite(area.CenterLatitude) || !Number.isFinite(area.CenterLongitude)))
+        return {message:'Выберите центр зоны обслуживания в отдельном окне карты.',fieldId:'service-area-link'};
     for (const [fieldId, key] of [['yookassa-shop-id', 'YooKassaShopId'], ['yookassa-secret-key', 'YooKassaSecretKey']]) {
         if (/\s|[\x00-\x1f\x7f]/u.test(state.config[key] || '')) return { message: 'Данные доступа ЮKassa не должны содержать пробелы.', fieldId };
     }
@@ -506,6 +552,7 @@ async function fetchConfig() {
 function acceptConfig(data) {
     state.previewAddressManual = false;
     state.config = data.config;
+    renderServiceArea();
     $('geocoding-provider').value = geocodingProvider();
     renderGeocodingSettings();
     for (const [fieldId, key] of extraSettings) $(fieldId).value = state.config[key] || '';

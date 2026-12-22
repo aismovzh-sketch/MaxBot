@@ -6,7 +6,7 @@ import java.util.UUID
 import java.io.IOException
 import orders.CheckoutService
 
-class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressNormalizer: AddressNormalizer? = null,
+class MaxBot(private val config: MaxBotConfig, private val api: BotApi, private val addressNormalizer: AddressNormalizer? = null,
     private val checkout: CheckoutService? = null) {
     init { MaxBotConfigLoader.validate(config) }
 
@@ -259,8 +259,9 @@ class MaxBot(config: MaxBotConfig, private val api: BotApi, private val addressN
                 normalized.getOrPut(eventKey) { CachedAddress(addressNormalizer.normalize(requireNotNull(input))) }.result
             } catch (_: IOException) { error = "Не удалось проверить адрес. Попробуйте отправить его ещё раз позже."; null }
         }
-        if (candidate == null) {
-            val explanation = error ?: if (location != null) "Не удалось определить адрес дома по местоположению. Введите адрес вручную или отправьте другую точку."
+        val outside = candidate?.let { config.areaRejection(it) }
+        if (candidate == null || outside != null) {
+            val explanation = outside ?: error ?: if (location != null) "Не удалось определить адрес дома по местоположению. Введите адрес вручную или отправьте другую точку."
                 else "Не удалось распознать адрес. Укажите город, улицу и дом и введите адрес заново."
             val retry = current.copy(address = null, addressManual = false, addressError = "$explanation\n\nВведите адрес заново или укажите точку на карте.", revision = UUID.randomUUID().toString())
             api.sendMessage(conversation.chatId, render(retry))

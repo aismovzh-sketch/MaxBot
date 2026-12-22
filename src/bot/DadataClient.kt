@@ -27,11 +27,11 @@ internal fun addressConfirmationHeading(address: FormattedAddress): String {
         else "Проверьте адрес:"
 }
 
-class CityAddressNormalizer(private val delegate: AddressNormalizer, private val city: String) : AddressNormalizer {
+class CityAddressNormalizer(private val delegate: AddressNormalizer, private val city: String, private val restrictCity: Boolean = true) : AddressNormalizer {
     override fun reverse(latitude: Double, longitude: Double): FormattedAddress? {
         val result = delegate.reverse(latitude, longitude) ?: return null
         val name = city.trim().removePrefix("г. ").removePrefix("г ")
-        if (name.isNotBlank() && !result.city.equals(name, ignoreCase = true)) return null
+        if (restrictCity && name.isNotBlank() && !result.city.equals(name, ignoreCase = true)) return null
         return result
     }
     override fun normalize(address: String): FormattedAddress? {
@@ -41,7 +41,7 @@ class CityAddressNormalizer(private val delegate: AddressNormalizer, private val
         val input = if (hasCity) address else "$name, $address"
         if (input.length > 300) return null
         val result = delegate.normalize(input) ?: return null
-        if (result.city != null && !result.city.equals(name, ignoreCase = true)) return null
+        if (restrictCity && result.city != null && !result.city.equals(name, ignoreCase = true)) return null
         return result
     }
 }
@@ -65,7 +65,7 @@ class DadataClient(
             if (config.effectiveGeocodingProvider() != GeocodingProvider.Dadata) return null
             val key = config.dadataApiKey?.takeIf { it.isNotBlank() } ?: return null
             val secret = config.dadataSecretKey?.takeIf { it.isNotBlank() } ?: return null
-            return CityAddressNormalizer(DadataClient(key, secret), config.city)
+            return CityAddressNormalizer(DadataClient(key, secret), config.city, restrictCity = !config.serviceArea.enabled)
         }
         @Synchronized private fun throttle() {
             val wait = 55_000_000L - (System.nanoTime() - lastRequestNanos)
