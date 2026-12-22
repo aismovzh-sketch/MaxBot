@@ -13,7 +13,7 @@ import orders.CheckoutService
 import orders.OrderStore
 
 class YandexGeocoderTest {
-    private val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Address, "Адрес")))))
+    private val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Address, "Адрес")))), botToken=orders.CONTACT_TEST_TOKEN)
     private fun response(kind: String = "house", precision: String = "exact", pos: String = "69.4664 56.1137") = """
         {"response":{"GeoObjectCollection":{"featureMember":[{"GeoObject":{
           "metaDataProperty":{"GeocoderMetaData":{"kind":"$kind","precision":"$precision","text":"Россия, Ишим, Лермонтова, 39",
@@ -90,7 +90,7 @@ class YandexGeocoderTest {
             assertEquals(candidate, checkout.location(10, 20, point, "point"))
             val payload = candidate.getAsJsonArray("attachments")[0].asJsonObject.getAsJsonObject("payload").getAsJsonArray("buttons")[0].asJsonArray[0].asJsonObject.get("payload").asString
             checkout.callback(10, 20, payload, "confirm")
-            checkout.text(10, 20, "+79991234567", "phone"); orders.chooseOnline(checkout)
+            orders.sharePhone(checkout,"+79991234567","phone"); orders.chooseOnline(checkout)
             checkout.text(10, 20, "receipt@example.ru", "email")
             val order = store.orders(LocalDate.parse("2020-01-01")).single()
             assertEquals(point.latitude, order.AddressLatitude, 0.0); assertEquals(point.longitude, order.AddressLongitude, 0.0)

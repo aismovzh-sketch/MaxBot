@@ -15,7 +15,7 @@ import java.time.ZoneId
 
 class CheckoutTest {
     private val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Button, "Заказать", serviceId = 1)))),
-        services = listOf(Service(1, "Уборка", BigDecimal("1500.50"))), city = "Москва")
+        botToken=orders.CONTACT_TEST_TOKEN, services = listOf(Service(1, "Уборка", BigDecimal("1500.50"))), city = "Москва")
     private val clock = Clock.fixed(Instant.parse("2026-12-18T10:00:00Z"), ZoneId.of("Europe/Moscow"))
     private val address = FormattedAddress("г Москва, ул Тверская, д 10", latitude = 55.76, longitude = 37.61, city = "Москва", coordinateQuality = 0)
     private class Gateway : PaymentGateway {
@@ -49,7 +49,7 @@ class CheckoutTest {
         checkout.select(10, 20, config.services.first(), "select")
         val confirmed = checkout.text(10, 20, "Тверская 10", "address")!!
         checkout.callback(10, 20, buttons(confirmed), "confirm")
-        checkout.text(10, 20, "8 (999) 123-45-67", "phone"); chooseOnline(checkout)
+        orders.sharePhone(checkout,"8 (999) 123-45-67","phone"); chooseOnline(checkout)
     }
 
     @Test fun `full order verifies payment and persists exactly one order with confirmed coordinates`() {
@@ -100,9 +100,9 @@ class CheckoutTest {
         assertNull(resumed.callback(10, 99, buttons(candidate), "foreign"))
         val emailPrompt = resumed.callback(10, 20, buttons(candidate), "confirm")!!
         assertTrue(emailPrompt.getAsJsonArray("attachments").none { it.asJsonObject.get("type").asString == "location" })
-        assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "123", "bad-phone") }
+        assertTrue(resumed.text(10,20,"123","bad-phone")!!.toString().contains("request_contact"))
         assertEquals("PHONE", db.current(10, 20)!!.stage)
-        resumed.text(10, 20, "+79991234567", "phone")
+        orders.sharePhone(resumed,"+79991234567","phone")
         assertEquals("PAYMENT_METHOD", db.current(10, 20)!!.stage); chooseOnline(resumed)
         assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "invalid email", "bad-email") }
         assertEquals("EMAIL", db.current(10, 20)!!.stage)
@@ -167,7 +167,9 @@ class CheckoutTest {
         }, gateway, api, clock)
         var bot = MaxBot(config, api, checkout = checkout())
         fun json(text: String) = JsonParser.parseString(text).asJsonObject
-        fun input(mid: String, text: String) = json("""{"update_type":"message_created","message":{"sender":{"user_id":20},"recipient":{"chat_id":10,"chat_type":"dialog"},"body":{"mid":"$mid","text":"$text"}}}""")
+        fun input(mid: String, text: String) = json("""{"update_type":"message_created","message":{"sender":{"user_id":20},"recipient":{"chat_id":10,"chat_type":"dialog"},"body":{"mid":"$mid","text":"$text"}}}""").also {
+            if(mid=="phone") it.getAsJsonObject("message").getAsJsonObject("body").add("attachments",contactBody(text).get("attachments"))
+        }
         fun click(id: String, payload: String) = json("""{"update_type":"message_callback","callback":{"callback_id":"$id","payload":"$payload","user":{"user_id":20}},"message":{"recipient":{"chat_id":10,"chat_type":"dialog"}}}""")
         bot.handle(input("start", "/start"))
         bot.handle(click("select", buttons(api.sent.last())))

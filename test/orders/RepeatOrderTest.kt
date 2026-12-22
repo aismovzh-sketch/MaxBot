@@ -15,7 +15,7 @@ import java.time.LocalDate
 
 class RepeatOrderTest {
     private val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Text, "Выберите услугу"),
-        ChatItem(ChatItemType.Button, "Уборка", serviceId = 1)))), city = "Москва", services = listOf(Service(1, "Уборка", BigDecimal("2500.00"))))
+        ChatItem(ChatItemType.Button, "Уборка", serviceId = 1)))), city = "Москва", botToken=orders.CONTACT_TEST_TOKEN, services = listOf(Service(1, "Уборка", BigDecimal("2500.00"))))
     private val address = FormattedAddress("г Москва, ул Тверская, д 10", latitude = 55.76, longitude = 37.61)
     private val normalizer = AddressNormalizer { throw AssertionError("Saved address must not be looked up again") }
     private val gateway = object : PaymentGateway {
@@ -73,7 +73,7 @@ class RepeatOrderTest {
         assertEquals(1, db.orders(LocalDate.parse("2020-01-01")).size)
     }
 
-    @Test fun `ordinary choice after repeat menu requests new contacts`() {
+    @Test fun `ordinary choice reuses registered user contacts too`() {
         val db = OrderStore(path()); paid(db, "old")
         val checkout = CheckoutService(config, db, normalizer, gateway, null)
         val offer = checkout.offerAgain(10, 20, "offer")!!
@@ -81,12 +81,11 @@ class RepeatOrderTest {
         checkout.select(10, 20, config.services.first(), "ordinary")
         assertEquals("", db.current(10, 20)!!.email); assertEquals("", db.current(10, 20)!!.phone)
         val candidate = checkout.location(10, 20, GeoPoint(55.76, 37.61), "location")!!
-        assertTrue(checkout.callback(10, 20, button(candidate), "confirm")!!.get("text").asString.contains("телефона"))
-        assertEquals("PHONE", db.current(10, 20)!!.stage)
-        checkout.text(10, 20, "+79997654321", "phone")
-        chooseOnline(checkout); checkout.text(10, 20, "new@example.ru", "email")
+        assertTrue(checkout.callback(10, 20, button(candidate), "confirm")!!.get("text").asString.contains("удобно оплатить"))
+        assertEquals("PAYMENT_METHOD", db.current(10,20)!!.stage)
+        chooseOnline(checkout)
         assertEquals("AWAITING_PAYMENT", db.current(10, 20)!!.stage)
-        assertEquals("new@example.ru", db.current(10, 20)!!.email); assertEquals("+79997654321", db.current(10, 20)!!.phone)
+        assertEquals("old@example.ru", db.current(10, 20)!!.email); assertEquals("+79991234567", db.current(10, 20)!!.phone)
     }
 
     @Test fun `missing historical service or removed service falls back to ordinary selection`() {

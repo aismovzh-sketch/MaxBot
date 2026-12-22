@@ -10,13 +10,13 @@ import java.time.LocalDate
 
 class AddressInputModesTest {
     private val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Button, "Заказать", serviceId = 1)))),
-        services = listOf(Service(1, "Услуга", BigDecimal("100.00"))))
+        botToken=orders.CONTACT_TEST_TOKEN, services = listOf(Service(1, "Услуга", BigDecimal("100.00"))))
     private fun store() = OrderStore(Files.createTempDirectory("address-modes-").resolve("orders.sqlite"))
     private fun button(body: JsonObject): String = body.getAsJsonArray("attachments")[0].asJsonObject.getAsJsonObject("payload")
         .getAsJsonArray("buttons")[0].asJsonArray[0].asJsonObject.get("payload").asString
     private fun complete(checkout: CheckoutService, candidate: JsonObject) {
         checkout.callback(10, 20, button(candidate), "confirm")
-        checkout.text(10, 20, "+79991234567", "phone"); chooseOnline(checkout)
+        orders.sharePhone(checkout,"+79991234567","phone"); chooseOnline(checkout)
         checkout.text(10, 20, "client@example.ru", "email")
     }
 

@@ -15,7 +15,7 @@ import web.WebService
 
 class PaymentMethodTest {
     private val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Button, "Заказать", serviceId = 1)))),
-        services = listOf(Service(1, "Услуга", "1500.50".toBigDecimal())))
+        botToken=orders.CONTACT_TEST_TOKEN, services = listOf(Service(1, "Услуга", "1500.50".toBigDecimal())))
     private val from = LocalDate.parse("2020-01-01")
     private class Gateway : PaymentGateway {
         var creates = 0
@@ -41,7 +41,7 @@ class PaymentMethodTest {
         assertTrue(phone.get("text").asString.contains("телефона"))
         assertEquals("PHONE", checkout.store.current(10, 20)!!.stage)
         assertTrue(checkout.store.current(10, 20)!!.email.isEmpty())
-        return checkout.text(10, 20, "8 (999) 123-45-67", "phone")!!
+        return orders.sharePhone(checkout,"8 (999) 123-45-67","phone")!!
     }
 
     @Test fun `phone precedes payment choice and only online choice asks for receipt email`() {

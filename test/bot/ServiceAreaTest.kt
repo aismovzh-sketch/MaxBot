@@ -15,7 +15,7 @@ class ServiceAreaTest {
     private val zone = ServiceAreaConfig(true, 56.12, 69.46, 1000)
     private val config = MaxBotConfig(listOf(BotStepConfig(1, listOf(ChatItem(ChatItemType.Address, "Введите адрес", nextStepId = 2))),
         BotStepConfig(2, listOf(ChatItem(ChatItemType.Text, "Дальше")))), city = "Ишим", geocodingProvider = GeocodingProvider.None,
-        services = listOf(Service(1, "Услуга", "100.00".toBigDecimal())), serviceArea = zone)
+        botToken=orders.CONTACT_TEST_TOKEN, services = listOf(Service(1, "Услуга", "100.00".toBigDecimal())), serviceArea = zone)
     private fun store() = OrderStore(Files.createTempDirectory("service-area-").resolve("orders.sqlite"))
     private fun button(body: JsonObject, row: Int = 0) = body.getAsJsonArray("attachments")[0].asJsonObject.getAsJsonObject("payload")
         .getAsJsonArray("buttons")[row].asJsonArray[0].asJsonObject.get("payload").asString

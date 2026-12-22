@@ -25,7 +25,7 @@ import java.util.UUID
 
 class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     private val normalizer: AddressNormalizer?, private val payments: PaymentGateway?, private val api: BotApi?,
-    private val clock: Clock = Clock.system(ZoneId.of("Europe/Moscow"))) {
+    private val clock: Clock = Clock.system(ZoneId.of("Europe/Moscow")), private val contactToken:String? = config.botToken) {
     private val gson = Gson()
 
     fun replay(key: String, chatId: Long, userId: Long) = store.response(key, chatId, userId)
@@ -70,6 +70,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
                 val email = text.trim()
                 if (email.length > 254 || !email.matches(Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")))
                     throw RestartConversation("Не удалось распознать email.")
+                if(draft.phone.isNotBlank()) store.saveContact(userId,draft.phone,email)
                 if (draft.phone.isNotBlank()) createPayment(draft.copy(email = email, stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
                 else {
                     // Finish contact collection for drafts created before the phone-first flow.
@@ -79,19 +80,31 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             }
             "PHONE" -> {
                 config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
-                if (!text.matches(Regex("[+0-9() .-]+"))) throw RestartConversation("Не удалось распознать телефон.")
-                var digits = text.filter { it.isDigit() }
-                if (digits.length == 10) digits = "7$digits"
-                if (digits.length == 11 && digits.startsWith("8")) digits = "7" + digits.drop(1)
-                if (digits.length !in 10..15 || digits.startsWith("0")) throw RestartConversation("Не удалось распознать телефон.")
-                val next = draft.copy(phone = "+$digits", stage = "PAYMENT_METHOD", nonce = nonce())
-                commit(next, eventKey, prompt(next))
+                commit(draft,eventKey,prompt(draft))
             }
             // Resume drafts written by versions that still asked for a service date.
             "DATE" -> createPayment(draft.copy(stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
             "PAYMENT_CREATING" -> createPayment(draft, eventKey)
             else -> throw RestartConversation("Для продолжения используйте кнопки бота.")
         }
+    }
+
+    @Synchronized fun contact(chatId:Long,userId:Long,body:JsonObject,eventKey:String):JsonObject? {
+        replay(eventKey,chatId,userId)?.let { return it }
+        val draft=store.current(chatId,userId) ?: return null
+        if(draft.stage!="PHONE") throw RestartConversation("На этом шаге отправка контакта не ожидается.")
+        config.areaRejection(draft.address)?.let { return addressRetry(draft,eventKey,it) }
+        val phone=bot.ContactAttachment.phone(body,userId,contactToken)
+        val contact=store.saveContact(userId,phone,draft.email)
+        val next=draft.copy(phone=contact.PhoneNumber,email=contact.email,stage="PAYMENT_METHOD",nonce=nonce())
+        return commit(next,eventKey,prompt(next))
+    }
+
+    private fun afterAddress(draft:CheckoutDraft,key:String):JsonObject {
+        val saved=store.contact(draft.userId)
+        val next=if(saved!=null && saved.PhoneNumber.isNotBlank()) draft.copy(phone=saved.PhoneNumber,email=saved.email,stage="PAYMENT_METHOD",nonce=nonce())
+            else draft.copy(phone="",stage="PHONE",nonce=nonce())
+        return commit(next,key,prompt(next))
     }
 
     @Synchronized fun location(chatId: Long, userId: Long, point: GeoPoint, eventKey: String): JsonObject? {
@@ -137,9 +150,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             parts[1] == "repeat" && draft.stage == "REORDER_CONFIRM" -> {
                 config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
                 if (config.services.none { it.id == draft.serviceId }) throw RestartConversation("Эта услуга больше недоступна.")
-                if (draft.phone.isBlank()) throw RestartConversation("В прошлом заказе отсутствует телефон. Оформите заказ из главного меню.")
-                val next = draft.copy(stage = "PAYMENT_METHOD", reuseContacts = true, nonce = nonce())
-                commit(next, eventKey, prompt(next))
+                afterAddress(draft,eventKey)
             }
             parts[1] == "manual" && config.geocodingEnabled() && draft.stage in setOf("ADDRESS_CHOICE", "ADDRESS") -> {
                 val next = draft.copy(stage = "ADDRESS", address = null, nonce = nonce())
@@ -151,13 +162,13 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             }
             parts[1] == "confirm" && draft.stage == "ADDRESS_CONFIRM" -> {
                 config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
-                val next = draft.copy(stage = "PHONE", nonce = nonce())
-                commit(next, eventKey, prompt(next))
+                afterAddress(draft,eventKey)
             }
             parts[1] == "online" && draft.stage == "PAYMENT_METHOD" -> {
                 config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
                 require(draft.phone.isNotBlank()) { "Checkout is incomplete" }
-                if (draft.reuseContacts && draft.email.isNotBlank()) createPayment(draft.copy(stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
+                val saved=store.contact(userId)
+                if (!saved?.email.isNullOrBlank()) createPayment(draft.copy(email=saved!!.email,stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
                 else {
                     val next = draft.copy(stage = "EMAIL", email = "", nonce = nonce())
                     commit(next, eventKey, prompt(next))
@@ -319,7 +330,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             else -> "Введите адрес: улицу и дом. Город ${config.city.trim()} добавится автоматически, если вы его не указали."
         })
         "EMAIL" -> message("Для онлайн-оплаты введите email для получения чека.")
-        "PHONE" -> message("Адрес подтверждён: ${draft.address!!.formatted}\n\nВведите номер телефона для связи, например +7 999 123-45-67.")
+        "PHONE" -> message("Для связи с вами нам требуется ваш номер телефона",listOf(mapOf("type" to "request_contact","text" to "Поделиться номером телефона")))
         "PAYMENT_METHOD" -> message("Заказ: ${draft.serviceName.take(500)}\nК оплате: ${draft.price} ₽\n\nКак вам удобно оплатить?", listOf(
             callback("Оплатить онлайн", draft, "online"), callback("Оплатить на месте наличными или банковским переводом", draft, "onsite")))
         "ON_SITE" -> message("Заказ «${draft.serviceName.take(500)}» взят в работу.\n\nЗаказ не оплачен. Оплатите ${draft.price} ₽ на месте наличными или банковским переводом.", listOf(callback("Заказать еще раз", draft, "again")))

@@ -110,6 +110,11 @@ class MaxBot(private val config: MaxBotConfig, private val api: BotApi, private 
         val body = message.requiredObject("body")
         val text = body.get("text")?.takeUnless { it.isJsonNull }?.asString.orEmpty()
         replay(conversation, eventKey)?.let { api.sendMessage(conversation.chatId, it); return }
+        if(text.trim()!="/start" && body.get("attachments")?.takeIf { it.isJsonArray }?.asJsonArray?.any { it.isJsonObject && it.asJsonObject.get("type")?.asString=="contact" }==true) {
+            val response=checkout?.contact(conversation.chatId,conversation.userId,body,eventKey)
+                ?: throw RestartConversation("На этом шаге отправка контакта не ожидается.")
+            api.sendMessage(conversation.chatId,response);return
+        }
         val point = if (text.trim() == "/start") null else GeoPoint.fromBody(body)
         if (point != null) {
             checkout?.location(conversation.chatId, conversation.userId, point, eventKey)?.let { api.sendMessage(conversation.chatId, it); return }

@@ -29,7 +29,10 @@ data class CheckoutDraft(
 data class OrderRecord(val Id: Long, val ServiceName: String, val Price: String, val Phone: String,
     val CreateDateTime: String, val Address: String,
     val AddressLatitude: Double, val AddressLongitude: Double, val Email: String, val PaymentId: String,
-    val UserId: Long? = null, val ChatId: Long? = null, val ServiceId: Int? = null, val IsCompleted: Boolean = false, val IsPaid: Boolean = true)
+    val UserId: Long? = null, val ChatId: Long? = null, val ServiceId: Int? = null, val IsCompleted: Boolean = false, val IsPaid: Boolean = true,
+    val ContactId: Long? = null)
+
+data class ContactRecord(val Id: Long, val MaxUserId: Long?, val PhoneNumber: String, val email: String)
 
 data class PendingNotification(val paymentId: String, val chatId: Long, val body: JsonObject)
 
@@ -49,13 +52,15 @@ class OrderStore(path: Path) {
             s.execute("CREATE UNIQUE INDEX IF NOT EXISTS IX_Drafts_Payment ON CheckoutDrafts(PaymentId) WHERE PaymentId IS NOT NULL")
             s.execute("CREATE TABLE IF NOT EXISTS Conversations (ChatId INTEGER, UserId INTEGER, DraftId TEXT NOT NULL, PRIMARY KEY(ChatId,UserId))")
             s.execute("CREATE TABLE IF NOT EXISTS CheckoutEvents (EventKey TEXT PRIMARY KEY, ChatId INTEGER NOT NULL, UserId INTEGER NOT NULL, Response TEXT NOT NULL, Delivered INTEGER NOT NULL DEFAULT 0)")
+            s.execute("CREATE TABLE IF NOT EXISTS Contacts (Id INTEGER PRIMARY KEY AUTOINCREMENT, MaxUserId INTEGER UNIQUE, PhoneNumber TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '')")
             s.execute("""CREATE TABLE IF NOT EXISTS Orders (Id INTEGER PRIMARY KEY AUTOINCREMENT, ServiceName TEXT NOT NULL,
-                Price TEXT NOT NULL, Phone TEXT NOT NULL, CreateDateTime TEXT NOT NULL,
+                Price TEXT NOT NULL, ContactId INTEGER NOT NULL REFERENCES Contacts(Id), CreateDateTime TEXT NOT NULL,
                 Address TEXT NOT NULL, AddressLatitude REAL NOT NULL, AddressLongitude REAL NOT NULL,
-                Email TEXT NOT NULL, PaymentId TEXT NOT NULL UNIQUE, CheckoutId TEXT NOT NULL UNIQUE)""")
+                PaymentId TEXT NOT NULL UNIQUE, CheckoutId TEXT NOT NULL UNIQUE)""")
             s.execute("CREATE TABLE IF NOT EXISTS OrderNotifications (PaymentId TEXT PRIMARY KEY, ChatId INTEGER NOT NULL, Body TEXT NOT NULL, Delivered INTEGER NOT NULL DEFAULT 0)")
         } }
         migrateOrderIdentity()
+        migrateContacts()
         transaction { db ->
             val columns = db.createStatement().use { s -> s.executeQuery("PRAGMA table_info(CheckoutEvents)").use { rs -> buildSet {
                 while (rs.next()) add(rs.getString("name"))
@@ -100,7 +105,50 @@ class OrderStore(path: Path) {
     }
     private fun connection(): Connection = DriverManager.getConnection(url).also { db ->
         db.createStatement().use { it.execute("PRAGMA busy_timeout=10000") }
+        db.createStatement().use { it.execute("PRAGMA foreign_keys=ON") }
     }
+    private fun migrateContacts() = transaction { db ->
+        val columns=db.createStatement().use { it.executeQuery("PRAGMA table_info(Orders)").use { rs -> buildSet { while(rs.next()) add(rs.getString("name")) } } }
+        if ("Phone" in columns) {
+            data class Legacy(val id:Long,val user:Long?,val phone:String,val email:String)
+            val rows=db.createStatement().use { it.executeQuery("SELECT Id,UserId,Phone,Email FROM Orders ORDER BY julianday(CreateDateTime),Id").use { rs -> buildList {
+                while(rs.next()) add(Legacy(rs.getLong("Id"),rs.getLong("UserId").let { if(rs.wasNull()) null else it },rs.getString("Phone"),rs.getString("Email")))
+            } } }
+            db.createStatement().use { it.execute("""CREATE TABLE Orders_ContactsMigration (Id INTEGER PRIMARY KEY AUTOINCREMENT,ServiceName TEXT NOT NULL,
+                Price TEXT NOT NULL,ContactId INTEGER NOT NULL REFERENCES Contacts(Id),CreateDateTime TEXT NOT NULL,Address TEXT NOT NULL,
+                AddressLatitude REAL NOT NULL,AddressLongitude REAL NOT NULL,PaymentId TEXT NOT NULL UNIQUE,CheckoutId TEXT NOT NULL UNIQUE,
+                UserId INTEGER,ChatId INTEGER,ServiceId INTEGER,IsCompleted INTEGER NOT NULL DEFAULT 0 CHECK(IsCompleted IN (0,1)),
+                IsPaid INTEGER NOT NULL DEFAULT 1 CHECK(IsPaid IN (0,1)))""") }
+            for(row in rows) {
+                val contact=upsertContact(db,row.user,row.phone,row.email,overwrite=true)
+                db.prepareStatement("""INSERT INTO Orders_ContactsMigration SELECT Id,ServiceName,Price,?,CreateDateTime,Address,
+                    AddressLatitude,AddressLongitude,PaymentId,CheckoutId,UserId,ChatId,ServiceId,IsCompleted,IsPaid FROM Orders WHERE Id=?""").use {
+                    it.setLong(1,contact.Id);it.setLong(2,row.id);it.executeUpdate()
+                }
+            }
+            db.createStatement().use { it.execute("DROP TABLE Orders");it.execute("ALTER TABLE Orders_ContactsMigration RENAME TO Orders") }
+        }
+        db.createStatement().use {
+            it.execute("CREATE INDEX IF NOT EXISTS IX_Orders_Created ON Orders(CreateDateTime,Id)")
+            it.execute("CREATE INDEX IF NOT EXISTS IX_Orders_CustomerLatest ON Orders(UserId,ChatId,CreateDateTime DESC,Id DESC)")
+            it.execute("CREATE INDEX IF NOT EXISTS IX_Orders_Contact ON Orders(ContactId)")
+        }
+    }
+    private fun contact(db:Connection,userId:Long):ContactRecord?=db.prepareStatement("SELECT * FROM Contacts WHERE MaxUserId=?").use {
+        it.setLong(1,userId);it.executeQuery().use { rs -> if(rs.next()) readContact(rs) else null }
+    }
+    fun contact(userId:Long):ContactRecord?=connection().use { contact(it,userId) }
+    private fun readContact(rs:ResultSet)=ContactRecord(rs.getLong("Id"),rs.getLong("MaxUserId").let { if(rs.wasNull()) null else it },rs.getString("PhoneNumber"),rs.getString("email"))
+    private fun upsertContact(db:Connection,userId:Long?,phone:String,email:String,overwrite:Boolean=false):ContactRecord {
+        db.prepareStatement("""INSERT INTO Contacts(MaxUserId,PhoneNumber,email) VALUES(?,?,?) ON CONFLICT(MaxUserId) DO UPDATE SET
+            PhoneNumber=CASE WHEN Contacts.PhoneNumber='' OR ? THEN COALESCE(NULLIF(excluded.PhoneNumber,''),Contacts.PhoneNumber) ELSE Contacts.PhoneNumber END,
+            email=CASE WHEN Contacts.email='' OR ? THEN COALESCE(NULLIF(excluded.email,''),Contacts.email) ELSE Contacts.email END""").use {
+            if(userId==null) it.setNull(1,Types.INTEGER) else it.setLong(1,userId)
+            it.setString(2,phone);it.setString(3,email);it.setBoolean(4,overwrite);it.setBoolean(5,overwrite);it.executeUpdate()
+        }
+        return if(userId!=null) requireNotNull(contact(db,userId)) else db.createStatement().use { it.executeQuery("SELECT * FROM Contacts WHERE Id=last_insert_rowid()").use { rs -> check(rs.next());readContact(rs) } }
+    }
+    fun saveContact(userId:Long,phone:String,email:String=""):ContactRecord=transaction { upsertContact(it,userId,phone,email) }
     @Synchronized private fun <T> transaction(action: (Connection) -> T): T = connection().use { db ->
         db.autoCommit = false
         try { action(db).also { db.commit() } } catch (e: Exception) { db.rollback(); throw e }
@@ -182,16 +230,17 @@ class OrderStore(path: Path) {
         transition(db, draft.copy(paymentId = "onsite-${draft.id}"), eventKey, response)
     }
     private fun recordAccepted(db: Connection, draft: CheckoutDraft, paymentId: String, notification: JsonObject, isPaid: Boolean): Boolean {
+        val contact=upsertContact(db,draft.userId,draft.phone,draft.email)
         val address = requireNotNull(draft.address)
         val lat = requireNotNull(address.latitude); val lon = requireNotNull(address.longitude)
-        db.prepareStatement("""INSERT OR IGNORE INTO Orders(ServiceName,Price,Phone,CreateDateTime,Address,
-            AddressLatitude,AddressLongitude,Email,PaymentId,CheckoutId,UserId,ChatId,ServiceId,IsPaid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""").use { q ->
-            q.setString(1, draft.serviceName); q.setString(2, draft.price); q.setString(3, draft.phone)
+        db.prepareStatement("""INSERT OR IGNORE INTO Orders(ServiceName,Price,ContactId,CreateDateTime,Address,
+            AddressLatitude,AddressLongitude,PaymentId,CheckoutId,UserId,ChatId,ServiceId,IsPaid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""").use { q ->
+            q.setString(1, draft.serviceName); q.setString(2, draft.price); q.setLong(3,contact.Id)
             q.setString(4, draft.createdAt); q.setString(5, address.formatted)
-            q.setDouble(6, lat); q.setDouble(7, lon); q.setString(8, draft.email); q.setString(9, paymentId); q.setString(10, draft.id)
-            q.setLong(11, draft.userId); q.setLong(12, draft.chatId)
-            if (draft.serviceId == null) q.setNull(13, Types.INTEGER) else q.setInt(13, draft.serviceId)
-            q.setInt(14, if (isPaid) 1 else 0)
+            q.setDouble(6, lat); q.setDouble(7, lon); q.setString(8, paymentId); q.setString(9, draft.id)
+            q.setLong(10, draft.userId); q.setLong(11, draft.chatId)
+            if (draft.serviceId == null) q.setNull(12, Types.INTEGER) else q.setInt(12, draft.serviceId)
+            q.setInt(13, if (isPaid) 1 else 0)
             val inserted = q.executeUpdate() == 1
             val accepted = draft.copy(stage = if (isPaid) "PAID" else "ON_SITE", paymentId = paymentId)
             db.prepareStatement("UPDATE CheckoutDrafts SET Status=?,PaymentId=?,Json=? WHERE Id=?").use {
@@ -207,7 +256,7 @@ class OrderStore(path: Path) {
         }
     }
     fun orders(from: LocalDate, onlyUncompleted: Boolean = true): List<OrderRecord> = connection().use { db ->
-        db.prepareStatement("SELECT * FROM Orders WHERE julianday(CreateDateTime)>=julianday(?) AND (?=0 OR IsCompleted=0) ORDER BY julianday(CreateDateTime),Id").use { q ->
+        db.prepareStatement("SELECT o.*,c.PhoneNumber AS Phone,c.email AS Email FROM Orders o JOIN Contacts c ON c.Id=o.ContactId WHERE julianday(o.CreateDateTime)>=julianday(?) AND (?=0 OR o.IsCompleted=0) ORDER BY julianday(o.CreateDateTime),o.Id").use { q ->
             q.setString(1, from.atStartOfDay(ZoneId.of("Europe/Moscow")).toInstant().toString()); q.setInt(2, if (onlyUncompleted) 1 else 0)
             q.executeQuery().use { rs -> buildList {
                 while (rs.next()) add(readOrder(rs))
@@ -236,7 +285,7 @@ class OrderStore(path: Path) {
         }
     }
     fun latestOrder(chatId: Long, userId: Long): OrderRecord? = connection().use { db ->
-        db.prepareStatement("SELECT * FROM Orders WHERE UserId=? AND ChatId=? ORDER BY julianday(CreateDateTime) DESC,Id DESC LIMIT 1").use { q ->
+        db.prepareStatement("SELECT o.*,c.PhoneNumber AS Phone,c.email AS Email FROM Orders o JOIN Contacts c ON c.Id=o.ContactId WHERE o.UserId=? AND o.ChatId=? ORDER BY julianday(o.CreateDateTime) DESC,o.Id DESC LIMIT 1").use { q ->
             q.setLong(1, userId); q.setLong(2, chatId)
             q.executeQuery().use { rs -> if (rs.next()) readOrder(rs) else null }
         }
@@ -245,7 +294,7 @@ class OrderStore(path: Path) {
         rs.getString("CreateDateTime"), rs.getString("Address"), rs.getDouble("AddressLatitude"),
         rs.getDouble("AddressLongitude"), rs.getString("Email"), rs.getString("PaymentId"),
         rs.getLong("UserId").let { if (rs.wasNull()) null else it }, rs.getLong("ChatId").let { if (rs.wasNull()) null else it },
-        rs.getInt("ServiceId").let { if (rs.wasNull()) null else it }, rs.getInt("IsCompleted") != 0, rs.getInt("IsPaid") != 0)
+        rs.getInt("ServiceId").let { if (rs.wasNull()) null else it }, rs.getInt("IsCompleted") != 0, rs.getInt("IsPaid") != 0,rs.getLong("ContactId"))
     fun notifications(): List<PendingNotification> = connection().use { db ->
         db.prepareStatement("SELECT * FROM OrderNotifications WHERE Delivered=0 LIMIT 20").use { q -> q.executeQuery().use { rs -> buildList {
             while (rs.next()) add(PendingNotification(rs.getString("PaymentId"), rs.getLong("ChatId"), gson.fromJson(rs.getString("Body"), JsonObject::class.java)))

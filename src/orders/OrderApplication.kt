@@ -27,7 +27,7 @@ class OrderApplication(path: Path,
     }
     fun configure(config: MaxBotConfig) {
         val gateway = gatewayFactory(config)
-        checkout = CheckoutService(config, store, Geocoders.fromConfig(config), gateway, tokenProvider(config)?.let { MaxApiClient(it) })
+        checkout = CheckoutService(config, store, Geocoders.fromConfig(config), gateway, tokenProvider(config)?.let { MaxApiClient(it) }, contactToken=tokenProvider(config) ?: config.botToken)
     }
     fun paymentNotification(body: JsonObject) = requireNotNull(checkout).paymentNotification(body)
     override fun close() { notifications.shutdownNow() }
