@@ -31,18 +31,19 @@ class DemoAndRecoveryTest {
     private fun button(body: JsonObject): String = body.getAsJsonArray("attachments")[0].asJsonObject.getAsJsonObject("payload")
         .getAsJsonArray("buttons")[0].asJsonArray[0].asJsonObject.get("payload").asString
     private fun checkout(path: Path, api: Api, gateway: PaymentGateway? = null) = CheckoutService(config, OrderStore(path), AddressNormalizer { address }, gateway, api)
-    private fun toEmail(bot: MaxBot, api: Api) {
+    private fun toPhone(bot: MaxBot, api: Api) {
         bot.handle(input("start", "/start")); bot.handle(click("select", button(api.messages.last())))
         bot.handle(input("address", "Тверская 10")); bot.handle(click("confirm", button(api.messages.last())))
     }
-    private fun toPhone(bot: MaxBot, api: Api) {
-        toEmail(bot, api); bot.handle(input("email", "client@example.ru"))
+    private fun toEmail(bot: MaxBot, api: Api) {
+        toPhone(bot, api); bot.handle(input("phone", "+79991234567"))
+        bot.handle(click("online", button(api.messages.last())))
     }
 
     @Test fun `missing cashier creates one paid order with placeholder and durable acceptance notification`() {
         val path = path(); val api = Api(); val checkout = checkout(path, api); val bot = MaxBot(config, api, checkout = checkout)
-        toPhone(bot, api)
-        val event = input("phone", "+79991234567")
+        toEmail(bot, api)
+        val event = input("email", "client@example.ru")
         bot.handle(event); bot.handle(event)
         assertTrue(api.messages.last().get("text").asString.contains("<здесь будет ссылка на оплату>"))
         val order = checkout.store.orders(LocalDate.parse("2020-01-01")).single()
@@ -61,8 +62,7 @@ class DemoAndRecoveryTest {
     @Test fun `invalid email and phone reset current checkout and retain a working first step menu`() {
         for (invalidStage in listOf("EMAIL", "PHONE")) {
             val path = path(); val api = Api(); val checkout = checkout(path, api); val bot = MaxBot(config, api, checkout = checkout)
-            toEmail(bot, api)
-            if (invalidStage != "EMAIL") bot.handle(input("email", "client@example.ru"))
+            if (invalidStage == "EMAIL") toEmail(bot, api) else toPhone(bot, api)
             bot.handle(input("invalid", "непонятный ответ"))
             assertNull(checkout.store.current(10, 20)); assertTrue(checkout.store.orders(LocalDate.parse("2020-01-01")).isEmpty())
             val menu = api.messages.last()
@@ -74,8 +74,8 @@ class DemoAndRecoveryTest {
 
     @Test fun `MAX outage after demo payment restores first step on webhook retry without a duplicate order`() {
         val path = path(); val api = Api(); var checkout = checkout(path, api); var bot = MaxBot(config, api, checkout = checkout)
-        toPhone(bot, api)
-        val event = input("phone", "+79991234567")
+        toEmail(bot, api)
+        val event = input("email", "client@example.ru")
         api.fail = true; assertThrows(IOException::class.java) { bot.handle(event) }
         assertEquals(1, checkout.store.orders(LocalDate.parse("2020-01-01")).size); assertNull(checkout.store.current(10, 20))
         api.fail = false; checkout = checkout(path, api); bot = MaxBot(config, api, checkout = checkout)
@@ -95,7 +95,7 @@ class DemoAndRecoveryTest {
             override fun get(id: String): Payment = throw AssertionError("Not needed")
         }
         val path = path(); val api = Api(); val checkout = checkout(path, api, gateway); val bot = MaxBot(config, api, checkout = checkout)
-        toPhone(bot, api); val event = input("phone", "+79991234567"); bot.handle(event); bot.handle(event)
+        toEmail(bot, api); val event = input("email", "client@example.ru"); bot.handle(event); bot.handle(event)
         assertEquals(1, calls); assertTrue(checkout.store.orders(LocalDate.parse("2020-01-01")).isEmpty()); assertNull(checkout.store.current(10, 20))
         assertTrue(api.messages.last().get("text").asString.contains("первому шагу"))
         assertFalse(api.messages.last().toString().contains("private cashier error"))
@@ -104,7 +104,7 @@ class DemoAndRecoveryTest {
 
     @Test fun `stale button unknown attachment and unexpected location return to first step`() {
         val path = path(); val api = Api(); val checkout = checkout(path, api); val bot = MaxBot(config, api, checkout = checkout)
-        toEmail(bot, api)
+        toPhone(bot, api)
         bot.handle(click("stale", "unknown-button"))
         assertNull(checkout.store.current(10, 20)); assertTrue(api.answers.last().get("text").asString.contains("первому шагу"))
         val unknown = input("attachment", "")

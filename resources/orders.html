@@ -4,11 +4,11 @@
 <body>
 <header><a id="editor-link" href="/editor">← Редактор сценария</a><span>MaxMessenger</span></header>
 <main>
-    <div class="heading"><div><p class="eyebrow">РАБОТА С ЗАКАЗАМИ</p><h1>Оплаченные заявки</h1><p>Заявки от старых к новым по дате создания. Время — московское.</p></div><span class="badge">Только подтверждённые платежи</span></div>
+    <div class="heading"><div><p class="eyebrow">РАБОТА С ЗАКАЗАМИ</p><h1>Заявки</h1><p>Заявки от старых к новым по дате создания. Время — московское.</p></div><span class="badge">Онлайн и оплата на месте</span></div>
     <form id="filter" class="toolbar"><label for="from-date">Созданы с<input id="from-date" type="date" required></label><label class="checkbox-label"><input id="only-uncompleted" type="checkbox" checked>Только не выполненные</label><button type="submit" id="show">Показать заявки</button><span id="count" role="status" aria-live="polite"></span></form>
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <div id="route" class="route" hidden><div><h2>Маршрут по заявкам</h2><p>Точки идут в порядке создания заявок. Старт — ваше текущее местоположение.</p></div><a id="navigator-link">Открыть в Навигаторе ↗</a><a id="maps-link" target="_blank" rel="noopener noreferrer">Яндекс Карты ↗</a></div>
-    <div class="table-scroll"><table><caption class="sr-only">Оплаченные заявки по дате создания и выполнению</caption><thead><tr><th>№</th><th>Создана ↑</th><th>Услуга</th><th>Стоимость</th><th>Адрес</th><th>Телефон / email для чека</th><th>Выполнен</th><th>Маршрут</th></tr></thead><tbody id="orders"></tbody></table></div>
-    <div id="empty" class="empty" hidden><h2>Заявок по этим условиям нет</h2><p>Измените дату или отключите фильтр «Только не выполненные». Здесь появятся заказы после успешной оплаты.</p></div>
+    <div class="table-scroll"><table><caption class="sr-only">Заявки по дате создания и выполнению со статусом оплаты</caption><thead><tr><th>№</th><th>Создана ↑</th><th>Услуга</th><th>Стоимость</th><th>Оплата</th><th>Адрес</th><th>Телефон / email для чека</th><th>Выполнен</th><th>Маршрут</th></tr></thead><tbody id="orders"></tbody></table></div>
+    <div id="empty" class="empty" hidden><h2>Заявок по этим условиям нет</h2><p>Измените дату или отключите фильтр «Только не выполненные». Здесь появятся онлайн-заказы после оплаты и заказы с оплатой на месте.</p></div>
 </main>
 </body></html>

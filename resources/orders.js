@@ -42,10 +42,13 @@ async function loadOrders() {
             const phone = node('td'); phone.append(link(order.Phone,'tel:'+order.Phone),node('small',order.Email));
             const route = node('td'); route.append(link('Навигатор ↗',`yandexnavi://build_route_on_map?lat_to=${order.AddressLatitude}&lon_to=${order.AddressLongitude}`));
             const address = node('td',order.Address); address.className = 'address-cell';
+            const payment = node('td'); const status = node('span',order.IsPaid ? 'Оплачен' : 'Не оплачен');
+            status.className = 'payment-status ' + (order.IsPaid ? 'paid' : 'unpaid'); payment.append(status);
+            if (!order.IsPaid) payment.append(node('small','Оплата на месте'));
             const completion = node('td'); const checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.checked = order.IsCompleted;
             checkbox.setAttribute('aria-label','Заказ №'+order.Id+' выполнен');
             checkbox.addEventListener('change', () => setCompleted(order,checkbox)); completion.append(checkbox);
-            row.append(node('td',String(order.Id)),created,node('td',order.ServiceName),node('td',String(order.Price).replace('.',',')+' ₽'),address,phone,completion,route);
+            row.append(node('td',String(order.Id)),created,node('td',order.ServiceName),node('td',String(order.Price).replace('.',',')+' ₽'),payment,address,phone,completion,route);
             $('orders').append(row);
         }
         $('count').textContent = 'Заявок: '+data.orders.length;

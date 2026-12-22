@@ -166,7 +166,7 @@ function actionFields(item, index) {
         select.append(node('option', { value: '' }, services().length ? 'Выберите услугу…' : 'Сначала добавьте услугу в справочник'));
         services().forEach(service => select.append(node('option', { value: service.Id }, `${service.Name || 'Без названия'} · ${priceText(service.Price)}`)));
         select.value = hasValue(item.ServiceId) ? String(item.ServiceId) : '';
-        result.push(field('Услуга', select, 'Начнётся оформление: адрес → email → телефон → оплата.'));
+        result.push(field('Услуга', select, 'Начнётся оформление: адрес → телефон → выбор способа оплаты.'));
     }
     return result;
 }
@@ -347,7 +347,7 @@ function renderPreview() {
     }
     const service = services().find(candidate => candidate.Id === state.previewService);
     if (service) {
-        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\n${geocodingEnabled() ? 'Введите адрес вручную или укажите местоположение.' : 'Укажите местоположение с помощью кнопки ниже.'}\n\nВ боте далее: подтверждение адреса → email → телефон → ссылка на оплату.`),
+        container.append(node('div', { class: 'message-bubble' }, `Вы выбрали: ${service.Name || 'Без названия'}\nСтоимость: ${String(service.Price ?? '')} ₽\n\n${geocodingEnabled() ? 'Введите адрес вручную или укажите местоположение.' : 'Укажите местоположение с помощью кнопки ниже.'}\n\nВ боте далее: подтверждение адреса → телефон → выбор оплаты. Онлайн: email → ссылка; на месте: заказ без предоплаты.`),
             node('div', { class: 'preview-buttons' },
                 geocodingEnabled() ? button('Ввести адрес', () => previewNotice('Бот попросит ввести улицу и дом. Город добавится из настроек.'), 'preview-button') : null,
                 button('Указать место', () => previewNotice('В MAX появится штатный запрос геолокации. Бот попытается определить адрес выбранным геокодером и сохранит исходные координаты точки.'), 'preview-button'),

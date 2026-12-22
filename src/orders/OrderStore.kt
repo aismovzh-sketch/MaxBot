@@ -22,13 +22,14 @@ data class CheckoutDraft(
     val paymentId: String? = null, val paymentUrl: String? = null,
     val paymentAttempt: String = UUID.randomUUID().toString(), val paymentCreatedAt: String? = null,
     val createdAt: String = Instant.now().toString(), val serviceId: Int? = null,
-    val paymentIssuedAt: String? = null, val paymentLastCheckedAt: String? = null, val paymentReminderSent: Boolean = false
+    val paymentIssuedAt: String? = null, val paymentLastCheckedAt: String? = null, val paymentReminderSent: Boolean = false,
+    val reuseContacts: Boolean = false
 )
 
 data class OrderRecord(val Id: Long, val ServiceName: String, val Price: String, val Phone: String,
     val CreateDateTime: String, val Address: String,
     val AddressLatitude: Double, val AddressLongitude: Double, val Email: String, val PaymentId: String,
-    val UserId: Long? = null, val ChatId: Long? = null, val ServiceId: Int? = null, val IsCompleted: Boolean = false)
+    val UserId: Long? = null, val ChatId: Long? = null, val ServiceId: Int? = null, val IsCompleted: Boolean = false, val IsPaid: Boolean = true)
 
 data class PendingNotification(val paymentId: String, val chatId: Long, val body: JsonObject)
 
@@ -70,6 +71,8 @@ class OrderStore(path: Path) {
             s.execute("DROP INDEX IF EXISTS IX_Orders_ServiceDate")
             if ("ServiceDate" in columns) s.execute("ALTER TABLE Orders DROP COLUMN ServiceDate")
             if ("IsCompleted" !in columns) s.execute("ALTER TABLE Orders ADD COLUMN IsCompleted INTEGER NOT NULL DEFAULT 0 CHECK(IsCompleted IN (0,1))")
+            // Before on-site payment was introduced every accepted order was paid (including demo orders).
+            if ("IsPaid" !in columns) s.execute("ALTER TABLE Orders ADD COLUMN IsPaid INTEGER NOT NULL DEFAULT 1 CHECK(IsPaid IN (0,1))")
             s.execute("CREATE INDEX IF NOT EXISTS IX_Orders_Created ON Orders(CreateDateTime,Id)")
             for (name in listOf("UserId", "ChatId", "ServiceId")) {
                 if (name !in columns) s.execute("ALTER TABLE Orders ADD COLUMN $name INTEGER")
@@ -105,13 +108,16 @@ class OrderStore(path: Path) {
     private fun put(db: Connection, draft: CheckoutDraft) {
         db.prepareStatement("""INSERT INTO CheckoutDrafts(Id,ChatId,UserId,Status,PaymentId,Json) VALUES(?,?,?,?,?,?)
             ON CONFLICT(Id) DO UPDATE SET Status=excluded.Status,PaymentId=excluded.PaymentId,Json=excluded.Json
-            WHERE CheckoutDrafts.Status <> 'PAID'""").use { q ->
+            WHERE CheckoutDrafts.Status NOT IN ('PAID','ON_SITE')""").use { q ->
             q.setString(1, draft.id); q.setLong(2, draft.chatId); q.setLong(3, draft.userId)
             q.setString(4, draft.stage); q.setString(5, draft.paymentId); q.setString(6, gson.toJson(draft)); q.executeUpdate()
         }
     }
     fun save(draft: CheckoutDraft) = transaction { put(it, draft) }
     fun transition(draft: CheckoutDraft, eventKey: String, response: JsonObject) = transaction { db ->
+        transition(db, draft, eventKey, response)
+    }
+    private fun transition(db: Connection, draft: CheckoutDraft, eventKey: String, response: JsonObject) {
         put(db, draft)
         db.prepareStatement("INSERT INTO Conversations VALUES(?,?,?) ON CONFLICT(ChatId,UserId) DO UPDATE SET DraftId=excluded.DraftId").use {
             it.setLong(1, draft.chatId); it.setLong(2, draft.userId); it.setString(3, draft.id); it.executeUpdate()
@@ -168,19 +174,28 @@ class OrderStore(path: Path) {
         db.prepareStatement("UPDATE CheckoutEvents SET Delivered=1 WHERE EventKey=?").use { it.setString(1, key); it.executeUpdate() }
     }
     fun recordPaid(draft: CheckoutDraft, paymentId: String, notification: JsonObject): Boolean = transaction { db ->
+        recordAccepted(db, draft, paymentId, notification, isPaid = true)
+    }
+    fun recordOnSite(draft: CheckoutDraft, eventKey: String, response: JsonObject, notification: JsonObject) = transaction { db ->
+        require(draft.stage == "ON_SITE" && draft.paymentId == null && draft.paymentCreatedAt == null)
+        recordAccepted(db, draft, "onsite-${draft.id}", notification, isPaid = false)
+        transition(db, draft.copy(paymentId = "onsite-${draft.id}"), eventKey, response)
+    }
+    private fun recordAccepted(db: Connection, draft: CheckoutDraft, paymentId: String, notification: JsonObject, isPaid: Boolean): Boolean {
         val address = requireNotNull(draft.address)
         val lat = requireNotNull(address.latitude); val lon = requireNotNull(address.longitude)
         db.prepareStatement("""INSERT OR IGNORE INTO Orders(ServiceName,Price,Phone,CreateDateTime,Address,
-            AddressLatitude,AddressLongitude,Email,PaymentId,CheckoutId,UserId,ChatId,ServiceId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""").use { q ->
+            AddressLatitude,AddressLongitude,Email,PaymentId,CheckoutId,UserId,ChatId,ServiceId,IsPaid) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""").use { q ->
             q.setString(1, draft.serviceName); q.setString(2, draft.price); q.setString(3, draft.phone)
             q.setString(4, draft.createdAt); q.setString(5, address.formatted)
             q.setDouble(6, lat); q.setDouble(7, lon); q.setString(8, draft.email); q.setString(9, paymentId); q.setString(10, draft.id)
             q.setLong(11, draft.userId); q.setLong(12, draft.chatId)
             if (draft.serviceId == null) q.setNull(13, Types.INTEGER) else q.setInt(13, draft.serviceId)
+            q.setInt(14, if (isPaid) 1 else 0)
             val inserted = q.executeUpdate() == 1
-            val paid = draft.copy(stage = "PAID", paymentId = paymentId)
-            db.prepareStatement("UPDATE CheckoutDrafts SET Status='PAID',PaymentId=?,Json=? WHERE Id=?").use {
-                it.setString(1, paymentId); it.setString(2, gson.toJson(paid)); it.setString(3, draft.id); it.executeUpdate()
+            val accepted = draft.copy(stage = if (isPaid) "PAID" else "ON_SITE", paymentId = paymentId)
+            db.prepareStatement("UPDATE CheckoutDrafts SET Status=?,PaymentId=?,Json=? WHERE Id=?").use {
+                it.setString(1, accepted.stage); it.setString(2, paymentId); it.setString(3, gson.toJson(accepted)); it.setString(4, draft.id); it.executeUpdate()
             }
             db.prepareStatement("INSERT OR IGNORE INTO OrderNotifications(PaymentId,ChatId,Body) VALUES(?,?,?)").use {
                 it.setString(1, paymentId); it.setLong(2, draft.chatId); it.setString(3, notification.toString()); it.executeUpdate()
@@ -188,7 +203,7 @@ class OrderStore(path: Path) {
             db.prepareStatement("UPDATE OrderNotifications SET Delivered=1 WHERE PaymentId IN (?,?)").use {
                 it.setString(1, "unpaid:$paymentId"); it.setString(2, "canceled:$paymentId"); it.executeUpdate()
             }
-            inserted
+            return inserted
         }
     }
     fun orders(from: LocalDate, onlyUncompleted: Boolean = true): List<OrderRecord> = connection().use { db ->
@@ -230,7 +245,7 @@ class OrderStore(path: Path) {
         rs.getString("CreateDateTime"), rs.getString("Address"), rs.getDouble("AddressLatitude"),
         rs.getDouble("AddressLongitude"), rs.getString("Email"), rs.getString("PaymentId"),
         rs.getLong("UserId").let { if (rs.wasNull()) null else it }, rs.getLong("ChatId").let { if (rs.wasNull()) null else it },
-        rs.getInt("ServiceId").let { if (rs.wasNull()) null else it }, rs.getInt("IsCompleted") != 0)
+        rs.getInt("ServiceId").let { if (rs.wasNull()) null else it }, rs.getInt("IsCompleted") != 0, rs.getInt("IsPaid") != 0)
     fun notifications(): List<PendingNotification> = connection().use { db ->
         db.prepareStatement("SELECT * FROM OrderNotifications WHERE Delivered=0 LIMIT 20").use { q -> q.executeQuery().use { rs -> buildList {
             while (rs.next()) add(PendingNotification(rs.getString("PaymentId"), rs.getLong("ChatId"), gson.fromJson(rs.getString("Body"), JsonObject::class.java)))

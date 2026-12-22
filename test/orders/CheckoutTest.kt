@@ -49,18 +49,18 @@ class CheckoutTest {
         checkout.select(10, 20, config.services.first(), "select")
         val confirmed = checkout.text(10, 20, "Тверская 10", "address")!!
         checkout.callback(10, 20, buttons(confirmed), "confirm")
-        checkout.text(10, 20, "client@example.ru", "email")
+        checkout.text(10, 20, "8 (999) 123-45-67", "phone"); chooseOnline(checkout)
     }
 
     @Test fun `full order verifies payment and persists exactly one order with confirmed coordinates`() {
         val store = store(); val gateway = Gateway(); val api = Api(); var lookups = 0
         val checkout = CheckoutService(config, store, AddressNormalizer { lookups++; address }, gateway, api, clock)
         throughEmail(checkout)
-        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "123", "bad-phone") }
-        val response = checkout.text(10, 20, "8 (999) 123-45-67", "phone")!!
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "invalid email", "bad-email") }
+        val response = checkout.text(10, 20, "client@example.ru", "email")!!
         assertTrue(response.toString().contains("https://payment.example/pay"))
         assertTrue(store.orders(LocalDate.parse("2020-01-01")).isEmpty())
-        checkout.text(10, 20, "8 (999) 123-45-67", "phone")
+        checkout.text(10, 20, "client@example.ru", "email")
         assertEquals(1, gateway.attempts.size)
         assertEquals(1, lookups)
         // A body claiming success is insufficient while the authenticated API says pending.
@@ -100,12 +100,13 @@ class CheckoutTest {
         assertNull(resumed.callback(10, 99, buttons(candidate), "foreign"))
         val emailPrompt = resumed.callback(10, 20, buttons(candidate), "confirm")!!
         assertTrue(emailPrompt.getAsJsonArray("attachments").none { it.asJsonObject.get("type").asString == "location" })
-        assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "invalid email", "bad-email") }
-        assertEquals("EMAIL", db.current(10, 20)!!.stage)
-        resumed.text(10, 20, "client@example.ru", "email")
         assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "123", "bad-phone") }
         assertEquals("PHONE", db.current(10, 20)!!.stage)
         resumed.text(10, 20, "+79991234567", "phone")
+        assertEquals("PAYMENT_METHOD", db.current(10, 20)!!.stage); chooseOnline(resumed)
+        assertThrows(RestartConversation::class.java) { resumed.text(10, 20, "invalid email", "bad-email") }
+        assertEquals("EMAIL", db.current(10, 20)!!.stage)
+        resumed.text(10, 20, "client@example.ru", "email")
         assertEquals("AWAITING_PAYMENT", db.current(10, 20)!!.stage)
         assertEquals(address, db.current(10, 20)!!.address)
         resumed.markDelivered("addr"); assertTrue(OrderStore(path).delivered("addr"))
@@ -127,7 +128,7 @@ class CheckoutTest {
     @Test fun `failed creation retries same persisted idempotency key and rejects mismatched paid amount`() {
         val db = store(); val gateway = Gateway(); val checkout = CheckoutService(config, db, AddressNormalizer { address }, gateway, null, clock)
         throughEmail(checkout); gateway.fail = true
-        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "+79991234567", "phone") }
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "client@example.ru", "email") }
         val pending = db.current(10, 20)!!
         assertEquals("PAYMENT_CREATING", db.current(10, 20)!!.stage)
         gateway.fail = false
@@ -186,18 +187,18 @@ class CheckoutTest {
         fresh.getAsJsonObject("message").getAsJsonObject("body").addProperty("mid", "fresh-location")
         bot.handle(fresh)
         bot.handle(click("confirm", buttons(api.sent.last())))
-        assertTrue(api.answers.last().get("text").asString.contains("email"))
+        assertTrue(api.answers.last().get("text").asString.contains("телефона"))
         bot = MaxBot(config, api, checkout = checkout())
-        bot.handle(input("email", "client@example.ru"))
-        assertTrue(api.sent.last().get("text").asString.contains("телефона"))
-        assertEquals("PHONE", OrderStore(path).current(10, 20)!!.stage)
+        bot.handle(input("phone", "+79991234567"))
+        assertTrue(api.sent.last().get("text").asString.contains("удобно оплатить"))
+        assertEquals("PAYMENT_METHOD", OrderStore(path).current(10, 20)!!.stage)
     }
 
     @Test fun `uncertain payment older than idempotency retention is not created again`() {
         val db = store(); val gateway = Gateway(); gateway.fail = true
         val checkout = CheckoutService(config, db, AddressNormalizer { address }, gateway, null, clock)
         throughEmail(checkout)
-        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "+79991234567", "phone") }
+        assertThrows(RestartConversation::class.java) { checkout.text(10, 20, "client@example.ru", "email") }
         val later = CheckoutService(config, db, AddressNormalizer { address }, gateway, null,
             Clock.offset(clock, java.time.Duration.ofHours(25)))
         val error = assertThrows(RestartConversation::class.java) { later.text(10, 20, "Повторить", "later") }
@@ -220,7 +221,7 @@ class CheckoutTest {
         assertTrue(checkout.text(10, 20, "Тверская 10", "address")!!.get("text").asString.contains("Всё верно"))
     }
 
-    @Test fun `unmatched location is durable reused and only confirmation advances to email`() {
+    @Test fun `unmatched location is durable reused and only confirmation advances to phone`() {
         val path = Files.createTempDirectory("location-checkout-").resolve("orders.sqlite")
         val db = OrderStore(path); var calls = 0
         val normalizer = object : AddressNormalizer {
@@ -239,11 +240,11 @@ class CheckoutTest {
         val reopened = CheckoutService(config, OrderStore(path), normalizer, Gateway(), null, clock)
         assertEquals(candidate, reopened.location(10, 20, GeoPoint(55.761, 37.611), "geo"))
         reopened.callback(10, 20, buttons(candidate), "confirm")
-        assertEquals("EMAIL", db.current(10, 20)!!.stage)
+        assertEquals("PHONE", db.current(10, 20)!!.stage)
         assertEquals(GeoPoint(55.761, 37.611).asAddress(), db.current(10, 20)!!.address)
         assertThrows(RestartConversation::class.java) { reopened.location(10, 20, GeoPoint(55.761, 37.611), "unexpected") }
         assertEquals(1, calls)
-        assertEquals("EMAIL", db.current(10, 20)!!.stage)
+        assertEquals("PHONE", db.current(10, 20)!!.stage)
     }
 
     @Test fun `unmatched foreign city or unavailable text address offers a retry`() {
@@ -289,8 +290,8 @@ class CheckoutTest {
         assertTrue(checkout.callback(10, 20, buttons(failed), "manual-again")!!.getAsJsonArray("attachments").isEmpty)
         val failedAgain = checkout.text(10, 20, "всё ещё не адрес", "missing-again")!!
         val location = checkout.location(10, 20, GeoPoint(56.1, 69.4), "location")!!
-        assertTrue(checkout.callback(10, 20, buttons(location), "confirm")!!.get("text").asString.contains("email"))
+        assertTrue(checkout.callback(10, 20, buttons(location), "confirm")!!.get("text").asString.contains("телефона"))
         assertNull(checkout.callback(10, 20, buttons(failedAgain), "old-retry"))
-        assertEquals("EMAIL", db.current(10, 20)!!.stage)
+        assertEquals("PHONE", db.current(10, 20)!!.stage)
     }
 }

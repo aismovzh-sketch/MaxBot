@@ -16,7 +16,8 @@ class AddressInputModesTest {
         .getAsJsonArray("buttons")[0].asJsonArray[0].asJsonObject.get("payload").asString
     private fun complete(checkout: CheckoutService, candidate: JsonObject) {
         checkout.callback(10, 20, button(candidate), "confirm")
-        checkout.text(10, 20, "client@example.ru", "email"); checkout.text(10, 20, "+79991234567", "phone")
+        checkout.text(10, 20, "+79991234567", "phone"); chooseOnline(checkout)
+        checkout.text(10, 20, "client@example.ru", "email")
     }
 
     @Test fun `disabled dadata offers only location rejects text and old manual buttons but completes booking`() {

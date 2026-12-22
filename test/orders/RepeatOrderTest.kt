@@ -59,10 +59,11 @@ class RepeatOrderTest {
         assertEquals(offer, restored.offerAgain(10, 20, "offer"))
         val repeat = button(offer)
         assertNull(restored.callback(10, 99, repeat, "foreign"))
-        val invoice = restored.callback(10, 20, repeat, "repeat")!!
-        assertTrue(invoice.toString().contains("https://payment.example/pay"))
-        assertEquals(invoice, restored.callback(10, 20, repeat, "repeat"))
+        val methods = restored.callback(10, 20, repeat, "repeat")!!
+        assertTrue(methods.toString().contains("Оплатить онлайн"))
+        assertEquals(methods, restored.callback(10, 20, repeat, "repeat"))
         assertNull(restored.callback(10, 20, repeat, "stale"))
+        assertTrue(chooseOnline(restored).toString().contains("https://payment.example/pay"))
         val draft = db.current(10, 20)!!
         assertEquals(1, draft.serviceId); assertEquals("Уборка", draft.serviceName); assertEquals(address, draft.address)
         assertEquals("old@example.ru", draft.email); assertEquals("+79991234567", draft.phone)
@@ -80,10 +81,10 @@ class RepeatOrderTest {
         checkout.select(10, 20, config.services.first(), "ordinary")
         assertEquals("", db.current(10, 20)!!.email); assertEquals("", db.current(10, 20)!!.phone)
         val candidate = checkout.location(10, 20, GeoPoint(55.76, 37.61), "location")!!
-        assertTrue(checkout.callback(10, 20, button(candidate), "confirm")!!.get("text").asString.contains("email"))
-        checkout.text(10, 20, "new@example.ru", "email")
+        assertTrue(checkout.callback(10, 20, button(candidate), "confirm")!!.get("text").asString.contains("телефона"))
         assertEquals("PHONE", db.current(10, 20)!!.stage)
         checkout.text(10, 20, "+79997654321", "phone")
+        chooseOnline(checkout); checkout.text(10, 20, "new@example.ru", "email")
         assertEquals("AWAITING_PAYMENT", db.current(10, 20)!!.stage)
         assertEquals("new@example.ru", db.current(10, 20)!!.email); assertEquals("+79997654321", db.current(10, 20)!!.phone)
     }
@@ -141,7 +142,7 @@ class RepeatOrderTest {
         val restored = OrderStore(path).latestOrder(10, 20)!!
         assertEquals(1L, restored.Id); assertEquals("1500.00", restored.Price); assertEquals("Старый адрес", restored.Address)
         assertEquals(10L, restored.ChatId); assertEquals(20L, restored.UserId); assertNull(restored.ServiceId)
-        assertEquals("old@example.ru", restored.Email); assertFalse(restored.IsCompleted)
+        assertEquals("old@example.ru", restored.Email); assertFalse(restored.IsCompleted); assertTrue(restored.IsPaid)
         assertEquals("2026-12-19T10:00:00Z", restored.CreateDateTime)
         DriverManager.getConnection("jdbc:sqlite:${path.toAbsolutePath()}").use { db -> db.createStatement().use { s ->
             s.executeQuery("PRAGMA table_info(Orders)").use { rs ->

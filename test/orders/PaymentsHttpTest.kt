@@ -93,6 +93,7 @@ class PaymentsHttpTest {
             val record = json.getAsJsonArray("orders").single().asJsonObject
             assertEquals("a@example.ru", record.get("Email").asString)
             assertFalse(record.has("ServiceDate")); assertFalse(record.get("IsCompleted").asBoolean)
+            assertTrue(record.get("IsPaid").asBoolean)
             val id = record.get("Id").asLong
             val csrf = json.get("csrfToken").asString
             fun patch(body: String, authorized: Boolean = true, token: String? = csrf, origin: String? = null): Int {
