@@ -48,7 +48,12 @@ class ContactsTest {
         val phone=address(checkout)
         assertTrue(phone.get("text").asString.contains("Для связи с вами нам требуется ваш номер телефона"))
         assertTrue(phone.toString().contains("request_contact"))
-        checkout.text(10,20,"+79991234567","typed-phone")
+        assertTrue(phone.get("text").asString.contains("Нажмите «Поделиться контактом»"))
+        assertEquals("Поделиться контактом",phone.getAsJsonArray("attachments")[0].asJsonObject.getAsJsonObject("payload")
+            .getAsJsonArray("buttons")[0].asJsonArray[0].asJsonObject.get("text").asString)
+        val reminder=checkout.text(10,20,"+79991234567","typed-phone")!!
+        assertTrue(reminder.get("text").asString.contains("нажмите кнопку «Поделиться контактом»"))
+        assertTrue(reminder.toString().contains("request_contact"))
         assertNull(db.contact(20));assertEquals("PHONE",db.current(10,20)!!.stage)
         val response=sharePhone(checkout)
         assertEquals(response,sharePhone(checkout));assertEquals("+79991234567",db.contact(20)!!.PhoneNumber)

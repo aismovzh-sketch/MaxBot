@@ -32,6 +32,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
     fun delivered(key: String) = store.delivered(key)
     fun markDelivered(key: String) = store.markDelivered(key)
     fun leave(chatId: Long, userId: Long) = store.leave(chatId, userId)
+    @Synchronized fun clearAllData() = store.clearAllData()
 
     @Synchronized fun select(chatId: Long, userId: Long, service: Service, eventKey: String): JsonObject {
         replay(eventKey, chatId, userId)?.let { return it }
@@ -80,7 +81,7 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             }
             "PHONE" -> {
                 config.areaRejection(draft.address)?.let { return addressRetry(draft, eventKey, it) }
-                commit(draft,eventKey,prompt(draft))
+                commit(draft,eventKey,phoneRequest(reminder = true))
             }
             // Resume drafts written by versions that still asked for a service date.
             "DATE" -> createPayment(draft.copy(stage = "PAYMENT_CREATING", nonce = nonce()), eventKey)
@@ -330,9 +331,9 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
             else -> "Введите адрес: улицу и дом. Город ${config.city.trim()} добавится автоматически, если вы его не указали."
         })
         "EMAIL" -> message("Для онлайн-оплаты введите email для получения чека.")
-        "PHONE" -> message("Для связи с вами нам требуется ваш номер телефона",listOf(mapOf("type" to "request_contact","text" to "Поделиться номером телефона")))
+        "PHONE" -> phoneRequest()
         "PAYMENT_METHOD" -> message("Заказ: ${draft.serviceName.take(500)}\nК оплате: ${draft.price} ₽\n\nКак вам удобно оплатить?", listOf(
-            callback("Оплатить онлайн", draft, "online"), callback("Оплатить на месте наличными или банковским переводом", draft, "onsite")))
+            callback("Оплатить онлайн", draft, "online"), callback("Оплатить на месте", draft, "onsite")))
         "ON_SITE" -> message("Заказ «${draft.serviceName.take(500)}» взят в работу.\n\nЗаказ не оплачен. Оплатите ${draft.price} ₽ на месте наличными или банковским переводом.", listOf(callback("Заказать еще раз", draft, "again")))
         "PAID" -> message("${if (draft.paymentId?.startsWith("demo-") == true) "Заказ считается оплаченным (касса не настроена)." else "Оплата получена."} Заказ «${draft.serviceName.take(500)}» взят в работу.", listOf(callback("Заказать еще раз", draft, "again")))
         "CANCELED" -> message("Платёж отменён. Можно получить новую ссылку на оплату.", listOf(callback("Оплатить заново", draft, "pay"), callback("Выбрать другую услугу", draft, "menu")))
@@ -342,6 +343,10 @@ class CheckoutService(private val config: MaxBotConfig, val store: OrderStore,
         })
         else -> message("Получаем ссылку на оплату…", listOf(callback("Повторить получение ссылки", draft, "pay")))
     }
+    private fun phoneRequest(reminder: Boolean = false): JsonObject = message(
+        if (reminder) "Пожалуйста, нажмите кнопку «Поделиться контактом» под этим сообщением 👇\n\nНомер нужно отправить кнопкой, а не вводить текстом."
+        else "Для связи с вами нам требуется ваш номер телефона.\n\n👇 Нажмите «Поделиться контактом» — кнопку под этим сообщением.\nВводить номер вручную не нужно.",
+        listOf(mapOf("type" to "request_contact", "text" to "Поделиться контактом")))
     private fun callback(text: String, draft: CheckoutDraft, action: String) = mapOf("type" to "callback", "text" to text, "payload" to "order:$action:${draft.id}:${draft.nonce}")
     private fun nonce() = UUID.randomUUID().toString()
     private fun message(text: String, buttons: List<Map<String, Any>> = emptyList()): JsonObject = gson.toJsonTree(mapOf(

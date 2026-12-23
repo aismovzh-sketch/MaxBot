@@ -28,6 +28,10 @@ class MaxBot(private val config: MaxBotConfig, private val api: BotApi, private 
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 4096
     }
     private val gson = Gson()
+    @Synchronized fun clearAllData(clearDatabase: () -> Unit) {
+        clearDatabase()
+        sessions.clear(); normalized.clear(); handled.clear()
+    }
 
     // Serialize updates so concurrent webhooks cannot race the same conversation.
     @Synchronized

@@ -6,6 +6,7 @@
     <title>Редактор сценария · MaxMessenger</title>
     <link rel="stylesheet" href="/editor.css">
     <script src="/editor.js" defer></script>
+    <script src="/data-reset.js" defer></script>
 </head>
 <body>
     <header class="topbar">
@@ -95,6 +96,12 @@
                 <p>Если shopId, секретный ключ или адрес возврата не заполнены, вместо оплаты бот покажет «&lt;здесь будет ссылка на оплату&gt;» и сохранит заказ как оплаченный. Списание денег и отправка чека в этом режиме не выполняются.</p>
             </div>
         </section>
+        <section class="panel bot-settings" aria-labelledby="data-reset-title">
+            <div class="bot-settings-heading"><h2 id="data-reset-title">Данные бота</h2><p>Переход из тестового режима</p></div>
+            <div class="token-setting"><p>Удалить заказы, контакты, незавершённые диалоги и очереди уведомлений. Конфигурация, токены и сценарий сохранятся.</p>
+                <button type="button" class="button secondary" id="clear-data" disabled>Очистить все данные</button>
+            </div>
+        </section>
         <details class="panel services-panel" id="services-editor" open>
             <summary><span>Услуги <span id="service-count" class="count">0</span></span><span class="services-summary-hint">Названия и цены</span></summary>
             <div class="services-body">
@@ -129,6 +136,12 @@
     </main>
     <dialog id="confirm-dialog">
         <form method="dialog"><h2 id="confirm-title">Удалить шаг?</h2><p id="confirm-description"></p><div class="dialog-actions"><button class="button secondary" value="cancel" autofocus>Отмена</button><button class="button danger" value="confirm">Удалить</button></div></form>
+    </dialog>
+    <dialog id="clear-data-dialog" aria-labelledby="clear-data-heading" aria-describedby="clear-data-description">
+        <h2 id="clear-data-heading">Очистить все данные?</h2>
+        <p id="clear-data-description">Все заказы, контакты, черновики, история обработки сообщений и очереди уведомлений будут удалены без возможности восстановления. Нумерация начнётся заново. Диалоги бота сбросятся.</p>
+        <p>Настройки, токены и сценарий сохранятся. Платежи в ЮKassa не отменяются.</p>
+        <div class="dialog-actions"><button type="button" class="button secondary" id="clear-data-cancel" autofocus>Отмена</button><button type="button" class="button danger" id="clear-data-confirm">Да, очистить все данные</button></div>
     </dialog>
 </body>
 </html>

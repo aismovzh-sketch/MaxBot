@@ -38,6 +38,7 @@ function notice(text, kind = '') {
 
 function setBusy(busy) {
     state.busy = busy;
+    $('clear-data').disabled = busy || !state.config;
     $('service-area-enabled').disabled = busy || !state.config;
     $('service-area-link').setAttribute('aria-disabled', String(busy || !state.config));
     $('geocoding-provider').disabled = busy || !state.config;

@@ -9,6 +9,7 @@ import java.io.IOException
 import java.security.MessageDigest
 
 class MaxWebhook(private val bot: MaxBot, private val secret: String, private val registerWebhook: (() -> Unit)? = null) {
+    fun clearAllData(clearDatabase: () -> Unit) = bot.clearAllData(clearDatabase)
     private val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()
     data class RegistrationStatus(val state: String, val message: String)
 

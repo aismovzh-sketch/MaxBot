@@ -113,6 +113,7 @@ class WebService(
                     "/editor", "/editor/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/editor.html", "text/html; charset=UTF-8") }
                     "/editor.css" -> static(exchange, "/editor.css", "text/css; charset=UTF-8")
                     "/editor.js" -> static(exchange, "/editor.js", "text/javascript; charset=UTF-8")
+                    "/data-reset.js" -> static(exchange, "/data-reset.js", "text/javascript; charset=UTF-8")
                     "/service-area", "/service-area/" -> { requireEditorAccess(exchange, queryOnly = true); static(exchange, "/service-area.html", "text/html; charset=UTF-8") }
                     "/service-area.js" -> static(exchange, "/service-area.js", "text/javascript; charset=UTF-8")
                     "/service-area.css" -> static(exchange, "/service-area.css", "text/css; charset=UTF-8")
@@ -120,6 +121,23 @@ class WebService(
                     "/orders.js" -> static(exchange, "/orders.js", "text/javascript; charset=UTF-8")
                     "/orders.css" -> static(exchange, "/orders.css", "text/css; charset=UTF-8")
                     "/payment/return" -> static(exchange, "/payment-return.html", "text/html; charset=UTF-8")
+                    "/api/data/clear" -> {
+                        requireEditorAccess(exchange)
+                        if(exchange.requestMethod!="POST") { methodNotAllowed(exchange,"POST");return }
+                        checkWriteHeaders(exchange)
+                        val bytes=exchange.requestBody.readNBytes(1025)
+                        if(bytes.size>1024) throw ApiError(413,"Слишком большой запрос.")
+                        val input=gson.fromJson(bytes.toString(Charsets.UTF_8),JsonObject::class.java)
+                        if(input==null || input.requiredString("confirmation")!="CLEAR_ALL_DATA") throw ApiError(400,"Подтвердите удаление всех данных.")
+                        synchronized(lock) {
+                            if(closed || restarting) throw ApiError(409,"Служба перезапускается. Повторите после завершения.")
+                            val application=orders ?: throw ApiError(503,"Хранилище данных не подключено.")
+                            val webhook=activeWebhook
+                            try { if(webhook==null) application.clearAllData() else webhook.clearAllData { application.clearAllData() } }
+                            catch(_:java.sql.SQLException) { throw ApiError(500,"Не удалось очистить данные. Проверьте доступность базы и повторите операцию позже.") }
+                        }
+                        json(exchange,200,mapOf("cleared" to true))
+                    }
                     "/api/orders" -> {
                         requireEditorAccess(exchange)
                         val repository = orders?.store ?: throw ApiError(503, "Хранилище заказов не подключено.")

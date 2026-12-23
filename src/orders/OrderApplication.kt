@@ -25,10 +25,14 @@ class OrderApplication(path: Path,
             try { checkout?.flushNotifications() } catch (_: Exception) { System.err.println("Order notification delivery will be retried.") }
         }, 2, 10, TimeUnit.SECONDS)
     }
-    fun configure(config: MaxBotConfig) {
+    @Synchronized fun configure(config: MaxBotConfig) {
         val gateway = gatewayFactory(config)
         checkout = CheckoutService(config, store, Geocoders.fromConfig(config), gateway, tokenProvider(config)?.let { MaxApiClient(it) }, contactToken=tokenProvider(config) ?: config.botToken)
     }
     fun paymentNotification(body: JsonObject) = requireNotNull(checkout).paymentNotification(body)
+    @Synchronized fun clearAllData() {
+        val current=checkout
+        if(current==null) store.clearAllData() else current.clearAllData()
+    }
     override fun close() { notifications.shutdownNow() }
 }

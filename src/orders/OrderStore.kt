@@ -138,6 +138,18 @@ class OrderStore(path: Path) {
         it.setLong(1,userId);it.executeQuery().use { rs -> if(rs.next()) readContact(rs) else null }
     }
     fun contact(userId:Long):ContactRecord?=connection().use { contact(it,userId) }
+    /** Delete records atomically while preserving tables, indexes and foreign keys. */
+    fun clearAllData() = transaction { db ->
+        db.createStatement().use { it.execute("PRAGMA defer_foreign_keys=ON") }
+        val tables=db.createStatement().use { it.executeQuery("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").use { rs ->
+            buildList { while(rs.next()) add(rs.getString(1)) }
+        } }
+        db.createStatement().use { statement ->
+            for(table in tables) statement.executeUpdate("DELETE FROM \"${table.replace("\"","\"\"")}\"")
+            statement.executeUpdate("DELETE FROM sqlite_sequence")
+        }
+        Unit
+    }
     private fun readContact(rs:ResultSet)=ContactRecord(rs.getLong("Id"),rs.getLong("MaxUserId").let { if(rs.wasNull()) null else it },rs.getString("PhoneNumber"),rs.getString("email"))
     private fun upsertContact(db:Connection,userId:Long?,phone:String,email:String,overwrite:Boolean=false):ContactRecord {
         db.prepareStatement("""INSERT INTO Contacts(MaxUserId,PhoneNumber,email) VALUES(?,?,?) ON CONFLICT(MaxUserId) DO UPDATE SET

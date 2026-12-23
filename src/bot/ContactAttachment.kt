@@ -10,7 +10,7 @@ import javax.crypto.spec.SecretKeySpec
 /** Verify the signed contact before trusting its phone or associating it with a user. */
 object ContactAttachment {
     fun phone(body:JsonObject,userId:Long,token:String?):String {
-        fun invalid():Nothing=throw RestartConversation("Нажмите «Поделиться номером телефона», чтобы отправить свой контакт из MAX.")
+        fun invalid():Nothing=throw RestartConversation("Нажмите «Поделиться контактом», чтобы отправить свой контакт из MAX.")
         if(token.isNullOrBlank()) invalid()
         try {
             val contacts=body.getAsJsonArray("attachments").map { it.asJsonObject }.filter { it.get("type")?.asString=="contact" }

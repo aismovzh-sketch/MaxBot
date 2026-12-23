@@ -50,7 +50,7 @@ class PaymentMethodTest {
         val methods = prepare(checkout)
         assertEquals("PAYMENT_METHOD", store.current(10, 20)!!.stage)
         assertEquals("Оплатить онлайн", button(methods).get("text").asString)
-        assertEquals("Оплатить на месте наличными или банковским переводом", button(methods, 1).get("text").asString)
+        assertEquals("Оплатить на месте", button(methods, 1).get("text").asString)
         assertEquals(0, gateway.creates); assertTrue(store.orders(from).isEmpty())
         val online = button(methods).get("payload").asString
         assertTrue(checkout.callback(10, 20, online, "online")!!.get("text").asString.contains("email"))
